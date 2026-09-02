@@ -137,18 +137,30 @@
 /// Wrap a dispersion CLASS (0..7) for OR-ing into a ladder byte.
 #define GR_DISP(c) (((c) & 7) << GR_DISP_SHIFT)
 
-/// The largest distance a cell may actually TRAVEL in one step. Must be a power
-/// of two: travel distances are QUANTISED to powers of two (see gr_hop_code), so
-/// this is also the last rung of the ladder 2, 4, 8, 16, 32, 64.
+/// THE ARCHITECTURAL MAXIMUM TRAVEL, and the reason it is still a constant when
+/// the per-material travel next to it is a column.
 ///
-/// It is a cap on the DISTANCE, never on the SEARCH: a class-7 material still
-/// sees 256 cells and still settles at arctan(1/256); it merely takes four steps
-/// rather than one to cross a 256-cell gap. The cap is what keeps the
-/// commit-side winner scan at six slots a side (L8) instead of two hundred.
+/// It is not a physics number. It is the WIDTH OF THE COMMIT-SIDE WINDOW: every
+/// void cell in the world scans one intent slot per legal travel distance on
+/// each side (L8), and the commit thread has no idea which material proposed, so
+/// that scan is sized by the largest travel ANY row may name. Powers of two make
+/// it six loads a side for a reach of 64; linear distances made it 64 loads and
+/// measured +64% on the 2048 default bench.
+///
+/// So a per-material travel can only ever be a value BELOW this, and lowering
+/// one costs commit nothing. Raising THIS costs every void cell in the world.
 #define GR_HOP_JUMP 64
 
 /// Number of quantised travel rungs: 2, 4, ... GR_HOP_JUMP.
 #define GR_HOP_RUNGS 6
+
+/// The smallest travel the scan may return. Two, and it is a CORRECTNESS floor,
+/// not taste: pc_disperse's loop starts at k = 2, and a cap of 1 would let
+/// pc_fit hand back a travel of 1 for a landing spot found at k = 5. The caller
+/// reads travel 1 as "the ordinary distance-1 lateral" and moves into its
+/// immediate neighbour -- which it never checked was enterable. gr_travel
+/// clamps to this so no value in the table can express that.
+#define GR_TRAVEL_MIN 2
 
 #include "Materials.h"
 
@@ -318,16 +330,45 @@ inline uint gr_hop_round(uint k) {
 /// branch is on the CLASS, never on the material id, exactly as gr_ladder's
 /// rung bits are.
 ///
-/// The ladder 0,1,2,4,8,16,64,256 is deliberately not a clean power series at
-/// the top: classes 0..5 are the range where one cell of reach visibly changes
-/// the repose angle, and 6 and 7 are the two "a liquid, not a powder" values
-/// (a screenful, and wider than any acceptance scene). Spending three of the
-/// eight codes on 32 / 128 / 512 would buy nothing anybody can see.
-inline uint gr_disp(uint id) {
+/// The ladder 0,1,2,4,8,16,64,<world> is deliberately not a clean power series
+/// at the top: classes 0..5 are the range where one cell of reach visibly
+/// changes the repose angle, 6 is "a screenful", and 7 is the class that means
+/// DEAD LEVEL. Spending codes on 32 / 128 / 512 would buy nothing anybody can
+/// see.
+///
+/// CLASS 7 IS THE WORLD, NOT A NUMBER, and that is the whole reason `reach` is
+/// an argument. A surface only flattens as far as it can see, so class 7 pinned
+/// at a compile-time 256 did not mean "level" -- it meant "level, up to 256
+/// columns, and a ramp of one cell per 256 beyond that", which at the shipped
+/// 2048 default is every large body of water in the product. Reach is a
+/// question about the world; the host answers it from --size (u.dispReach) and
+/// the material only says whether it is the kind of thing that asks.
+inline uint gr_disp(uint id, uint reach) {
     const uint c = (gr_ladder(id) & GR_DISP_MASK) >> GR_DISP_SHIFT;
     if (c == 0u) return 0u;
     if (c <= 5u) return 1u << (c - 1u);     // 1, 2, 4, 8, 16
-    return (c == 6u) ? 64u : 256u;
+    return (c == 6u) ? 64u : reach;
+}
+
+/// MAXIMUM CELLS `id` MAY TRAVEL LATERALLY IN ONE STEP -- the speed half of a
+/// liquid, where gr_disp is the shape half. Pure table read; no branch on
+/// material id.
+///
+/// CLAMPED AND ROUNDED HERE so the table cannot express an illegal travel:
+///   * floor GR_TRAVEL_MIN, because a cap of 1 would make pc_fit hand back a
+///     travel of 1 for a spot at distance 5 and the caller would move into an
+///     unchecked neighbour (see GR_TRAVEL_MIN);
+///   * ceiling GR_HOP_JUMP, because commit only scans that many rungs, so a
+///     larger travel would emit an intent code nobody looks for -- the mover
+///     would vanish from the winner scan and simply not move;
+///   * rounded DOWN to a power of two, because the intent code encodes log2 of
+///     the distance and a non-power-of-two has no code at all.
+/// A wrong number in the table therefore degrades to a legal neighbouring
+/// speed. It never corrupts.
+inline uint gr_travel(uint id) {
+    const uint t = (uint)gMaterials[id].travel;
+    const uint c = clamp(t, (uint)GR_TRAVEL_MIN, (uint)GR_HOP_JUMP);
+    return 1u << (31u - clz(c));            // largest power of two <= c
 }
 
 // --- reaction table -------------------------------------------------------

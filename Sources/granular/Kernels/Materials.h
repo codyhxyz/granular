@@ -321,7 +321,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  ---- 0  EMPTY -- the void. isVoid is 1 here and nowhere else. -------------
     {   0 /* rank */, GR_LADDER_STATIC, 0, 1, 1,
           0 /* ratio: never */,   0 /* ratio: never */, 0,
-         14,  14,  18,  0 },                            /* presentation */
+         14,  14,  18,
+          2 /* travel: unread -- static ladder, never enters the scan */ },
 
 //  ---- 1  STONE -- the halo ring, the floor, and lava's product. ------------
 //  Not displaceable: this is what makes a vessel a vessel (PRD crit. 10).
@@ -330,7 +331,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  keeps the commit pass off the 8-neighbour scan for every wall cell.
     {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0,
           0 /* ratio: never */,   0 /* ratio: never */, 0,
-         96,  94,  90,  0 },                            /* presentation */
+         96,  94,  90,
+          2 /* travel: unread -- static ladder, never enters the scan */ },
 
 //  ---- 2  SAND -- the powder, and the only one. -----------------------------
 //
@@ -428,7 +430,13 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
                which is the same settling time the old 45-degree pile had.
                NOTE: this is a RATE. The 26.57-degree angle it settles ONTO is
                structural (look = 2) and no value here can move it. */, 0,
-        214, 184, 112,  0 },                            /* presentation */
+        214, 184, 112,
+          2 /* travel: 1/32 of water. A powder has no speed knob to spend --
+                 dispersion 2 already bounds every landing spot it can find to
+                 distance 2, so this column can only agree with it. Set
+                 explicitly rather than left to gr_travel's floor, so that a
+                 future powder with a wider dispersion has to make a decision
+                 here instead of inheriting one. */ },
 
 //  ---- 3  WATER -- the reference liquid, and the reference for lateralP. ----
 //  DOUSING: quenches lava and puts fire out.
@@ -494,7 +502,13 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
                reference at 1.00. No headroom: lower is strictly slower, on
                BOTH numbers. */,
         GR_TAG_DOUSING,
-         48, 108, 208,  0 },                            /* presentation */
+         48, 108, 208,
+         64 /* travel: THE FAMILY REFERENCE AT 1.00, and the architectural
+                 maximum (GR_HOP_JUMP). Water is the least viscous liquid in
+                 the table, so it gets the whole window and every other liquid
+                 is a ratio below it. Raising it is not a data change -- it
+                 would widen the commit-side winner scan for every void cell in
+                 the world. */ },
 
 //  ---- 4  OIL -- lighter than water, so it floats. Flammable. ---------------
 //  AC6 IS A PURE RANK RESULT AND IT PASSES: --scene layers loads oil / water /
@@ -567,13 +581,42 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  nowhere else.
     {   5 /* rank */, GR_LADDER_LIQ(5) /* disp 16 */, 0, 1, 0,
         255 /* ratio: always */,
-        128 /* ratio: 0.50 of water, rank-bounded by lava(64) < oil < water(255)
-               -- the largest lag the rank allows, and measured: 3000 steps to
-               level the tank against water's 2500 (curve above). NOT ENOUGH TO
-               SEE. The target "oil visibly lags" is NOT MET by any value of
-               this byte and the lever is a per-material JUMP. */,
+        255 /* ratio: always -- the liquid family value, same as water and lava.
+               THE KNOB IS DELETED, AND ITS JOB HAS MOVED TO `travel`.
+               It was 128, annotated "0.50 of water, the largest lag the rank
+               allows", with the row's own verdict attached: "measured 3000
+               steps to level the tank against water's 2500. NOT ENOUGH TO SEE.
+               The target 'oil visibly lags' is NOT MET by any value of this
+               byte and the lever is a per-material JUMP." That lever now
+               exists, three columns down, and it is worth 15x where this byte
+               was worth 1.2x. Measured on --scene tankoil (added for exactly
+               this question, because until now the only levelling scene in the
+               repository was water-only and so no instrument could see the
+               claim): at 128 oil reached spread 85 by step 3000; at 255 it
+               reaches 49. Water is DEAD LEVEL at step 1500. A 1.7x rate
+               difference nested inside a 15x one is not attributable to a
+               cause by anybody watching, which is rejection test 1.
+               PRINCIPLES 12 says delete such a byte rather than tune it, and
+               expressing one property -- viscosity -- through two independent
+               columns is the redundancy 6 exists to prevent.
+               NOTE WHY LAVA KEEPS ITS 64 AND THIS DOES NOT, because it looks
+               inconsistent and is not: oil's slowness moved into `travel`
+               (64 -> 4), so this byte became redundant. Lava's `travel` is
+               already at the ladder's FLOOR of 2 -- it cannot go slower -- so
+               for lava the lateral probability is the only remaining way to
+               say "much slower than oil", and it keeps its job. A column is
+               deleted where it has nothing left to express, not everywhere. */,
         GR_TAG_FLAMMABLE,
-         74,  54,  30,  0 },                            /* presentation */
+         74,  54,  30,
+          4 /* travel: 1/16 of water. THE LEVER THE ROW ABOVE ASKED FOR, and
+                 the number it asked for by name. Oil's viscosity rank (~50
+                 mPa.s against water's 1) is real data that was invisible in
+                 the product because both liquids moved at the same maximum
+                 speed; the only thing separating them on screen was a settled
+                 angle you have to wait seconds to see. Note the shape half is
+                 UNCHANGED at dispersion 16 -- oil still settles at 3.58 deg,
+                 it just takes visibly longer to get there, which is what
+                 viscosity actually is. */ },
 
 //  ---- 5  LAVA -- denser than water, and by far the most viscous. -----------
 //  BOTH OF THESE WERE `TODO` AND BOTH ARE NOW SETTLED, IN OPPOSITE DIRECTIONS.
@@ -655,7 +698,13 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
                no longer see this byte at all, so the fit was retired rather
                than left looking like one. Keeps lava < oil < water. */,
         0,
-        226,  88,  26,  0 },                            /* presentation */
+        226,  88,  26,
+          2 /* travel: 1/32 of water, the floor. Lava is the most viscous
+                 thing in the table by four orders of magnitude, so it takes
+                 the slowest speed the ladder can express. Its dispersion of 2
+                 already implied this; saying it here makes the viscosity rank
+                 water > oil > lava true in the SPEED column as well as in the
+                 shape column, which is the one a viewer reads first. */ },
 
 //  ---- 6  FIRE -- ANCHORED, AND BUDGETED. READ THIS BEFORE CHANGING IT. ----
 //
@@ -722,7 +771,10 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
                cells unburnt, 255 leaves 2565; 24 leaves 357. */,
          24 /* fitted:AC8 -- same knob, same sweep; keep the two equal */,
         0,
-        255, 214,  92,  0 },                            /* presentation */
+        255, 214,  92,
+          2 /* travel: 1/32. Fire is ANCHORED and disperses 2; it must stay
+                 where its fuel is (see the lifetime note below), and a flame
+                 that could slide 64 cells would leave the fuel it is burning. */ },
 
 //  ---- 7  SMOKE -- fire's product, and the visible proof fire ran. ---------
 //  A real gas, and now genuinely one: it rises, it disperses, and it fades on a
@@ -756,7 +808,11 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
                the sweep above, no instrument responds to this byte. */,
         255 /* ratio: always -- same */,
         0,
-        168, 164, 170,  0 },                            /* presentation */
+        168, 164, 170,
+         64 /* travel: the full window, like water. A gas is less viscous
+                 than any liquid, so nothing in the table may out-run it; and
+                 smoke is the EVIDENCE that fire ran, so it wants to fill a
+                 room rather than creep across it. */ },
 
 //  ---- 8  STEAM -- lava+water's product, and water's way home. -------------
 //  Condensation is a regB budget (decay row, 96 steps), NOT a contact rule, so
@@ -771,7 +827,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
         255 /* ratio: always -- a gas never refuses an opening. Was 192. */,
         255 /* ratio: always -- same */,
         0,
-        206, 224, 236,  0 },                            /* presentation */
+        206, 224, 236,
+         64 /* travel: the full window -- same argument as smoke. */ },
 
 //  ---- 9  PLANT -- static, flammable, and it grows. ------------------------
 //  Not displaceable, so it is a wall that water cannot wash through -- which is
@@ -784,17 +841,18 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
         GR_LADDER_STATIC, 0, 0, 0,
           0 /* ratio: never */,   0 /* ratio: never */,
         GR_TAG_FLAMMABLE,
-         68, 158,  66,  0 },                            /* presentation */
+         68, 158,  66,
+          2 /* travel: unread -- static ladder, never enters the scan */ },
 
 //  ---- 10..15  UNUSED. Inert, non-void, non-displaceable, untagged, and
 //  ---- magenta so a corrupt material byte is instantly visible on screen.
 //  ---- gr_mat() masks a corrupt byte into this range; it must land here.
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 0 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 0 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 0 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 0 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 0 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 0 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2 },
 };
 
 // ---------------------------------------------------------------------------

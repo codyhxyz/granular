@@ -161,7 +161,8 @@ final class Grid {
         grids[i].contents().bindMemory(to: UInt32.self, capacity: cells)
     }
 
-    func uniforms(step: UInt64, pass: Int, seed: UInt32, chainDepth: Int, doubleBuffer: Bool) -> GRUniforms {
+    func uniforms(step: UInt64, pass: Int, seed: UInt32, chainDepth: Int,
+                  dispReach: Int, doubleBuffer: Bool) -> GRUniforms {
         GRUniforms(
             width:      UInt32(width),
             height:     UInt32(height),
@@ -174,6 +175,20 @@ final class Grid {
             pass:       UInt32(pass),
             seed:       seed,
             chainDepth: UInt32(chainDepth),
+            // THE DISPERSION REACH IS THE WORLD'S WIDTH, and that is the whole
+            // reason it is a uniform rather than the compile-time 256 it used to
+            // be. A liquid surface only flattens as far as it can see, so a
+            // basin wider than the reach settles into a ramp of one cell per
+            // `reach` columns rather than levelling -- which at the shipped 2048
+            // default meant every large body of water in the product ramped.
+            // `size` is the widest run any row can possibly have, so it is the
+            // smallest value that can never be the binding constraint.
+            //
+            // The kernel clamps the scan to the interior on both sides anyway,
+            // so this can exceed neither the world nor the halo, and --halo
+            // invariance is unaffected (the clamp is against `size`, not against
+            // the padded edge).
+            dispReach:  UInt32(dispReach),
             flags:      doubleBuffer ? UInt32(GR_FLAG_DOUBLE_BUFFER) : 0
         )
     }

@@ -34,6 +34,20 @@ import GranularShaderTypes
 ///              third so levelling is actually exercised. Measures LEVELLING
 ///              and QUIESCENCE (PRD criterion 5).
 ///
+///   tankoil    THE SAME BASIN, THE SAME VOLUME, THE SAME SEED, loaded with OIL
+///              instead of water. It exists to make one long-stated and
+///              long-unmeasured acceptance target measurable: "oil visibly lags
+///              water". That target has been recorded as NOT MET in Materials.h
+///              since the viscosity sweep, and there was no instrument that
+///              could see it -- the only levelling scene in the repository was
+///              water-only, so every oil viscosity number was fitted by
+///              argument. Diff `tank` against `tankoil` at matched steps and
+///              the lag is a number.
+///
+///              A SECOND SCENE RATHER THAN A FLAG ON THE FIRST, because the
+///              regression battery iterates scenes: a flag would have to be
+///              remembered, and a scene is run by everything automatically.
+///
 ///   vessel     A sealed diamond drawn with SINGLE-CELL-THICK 45-degree walls
 ///              (`|dx| + |dy| == R`), holding sand, water and oil. Consecutive
 ///              wall cells touch only at their corners, and a diagonal move
@@ -66,6 +80,7 @@ enum SceneKind: String, CaseIterable {
     case soup
     case pile
     case tank
+    case tankoil
     case vessel
     case layers
     case lavawater
@@ -79,6 +94,7 @@ enum SceneKind: String, CaseIterable {
         case "soup":                    self = .soup
         case "pile", "repose":          self = .pile
         case "tank", "basin":           self = .tank
+        case "tankoil", "oiltank", "viscosity": self = .tankoil
         case "vessel", "sealed", "diamond": self = .vessel
         case "layers", "density":       self = .layers
         case "lavawater", "lava-water", "quench": self = .lavawater
@@ -119,6 +135,10 @@ struct SceneGeometry {
     /// and that stranded residue would otherwise be read as a 160-cell-tall
     /// "peak" and destroy the fit.
     var reposeY0: Int = 0
+    /// The material whose surface the LEVEL measurement profiles. Water for
+    /// every basin scene except `tankoil`, which is the same basin filled with
+    /// oil so the two can be diffed.
+    var levelMaterial: Int = Int(GR_WATER)
     /// Materials whose vertical order is asserted, densest LAST.
     /// `layers` expects oil above water above sand.
     var orderTopToBottom: [Int] = []
@@ -157,10 +177,11 @@ extension SceneKind {
             return SceneGeometry(floorY: n - floorH,
                                  reposeMaterial: Int(GR_SAND),
                                  reposeY0: s.y + s.h)
-        case .tank:
+        case .tank, .tankoil:
             let b = SceneKind.tankBasin(n)
             var g = SceneGeometry(floorY: n - floorH)
             g.basin = (b.x0, b.x1)
+            g.levelMaterial = (self == .tankoil) ? Int(GR_OIL) : Int(GR_WATER)
             return g
         case .vessel:
             var g = SceneGeometry(floorY: n)
@@ -186,7 +207,7 @@ extension SceneKind {
         case .standard, .mixed: return []
         case .soup:             return [.reaction]
         case .pile:             return [.repose]
-        case .tank:             return [.level]
+        case .tank, .tankoil:   return [.level]
         case .vessel:           return [.leak]
         case .layers:           return [.order]
         case .lavawater, .oilfire, .garden: return [.reaction]
@@ -374,7 +395,8 @@ enum Scene {
             switch kind {
             case .soup:      soup(c)
             case .pile:      pile(c)
-            case .tank:      tank(c)
+            case .tank:      tank(c, GR_WATER)
+            case .tankoil:   tank(c, GR_OIL)
             case .vessel:    vessel(c)
             case .layers:    layers(c)
             case .lavawater: lavawater(c)
@@ -583,7 +605,7 @@ enum Scene {
     //  of the basin, so a scheme that cannot transport laterally fails visibly.
     // -----------------------------------------------------------------------
 
-    private static func tank(_ c: Canvas) {
+    private static func tank(_ c: Canvas, _ fill: Int32) {
         let n = c.n
         c.clearInterior()
 
@@ -603,7 +625,7 @@ enum Scene {
         let volume = (b.x1 - b.x0) * basinH * 55 / 100
         let loadW  = max(1, (b.x1 - b.x0) / 3)
         let loadH  = min(basinH, volume / loadW)
-        c.rect(b.x0, floorY - loadH, b.x0 + loadW, floorY, GR_WATER)
+        c.rect(b.x0, floorY - loadH, b.x0 + loadW, floorY, fill)
     }
 
     // -----------------------------------------------------------------------

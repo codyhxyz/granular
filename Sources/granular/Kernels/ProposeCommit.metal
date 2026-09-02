@@ -409,11 +409,27 @@
 //  * A hop crosses cells that another mover may be entering the same step, so at
 //    a high frame rate a fast liquid front can read as "passing through" a single
 //    stray grain. It is one cell wide and one step long and it conserves exactly.
-//  * GR_HOP_JUMP is a compile-time 64 and the dispersion reach is a compile-time
-//    ladder topping out at 256 (GranularCommon.h). The reach is the only number
-//    in this kernel sized against a SCENE rather than derived: a basin wider than
-//    256 columns settles into a ramp of one cell per 256. The honest fix if that
-//    ever matters is to make the reach a uniform the host sets from --size.
+//  * FIXED, AND KEPT HERE BECAUSE THE MEASUREMENT IS WORTH MORE THAN THE ENTRY.
+//    This used to read: "GR_HOP_JUMP is a compile-time 64 and the dispersion
+//    reach is a compile-time ladder topping out at 256. The reach is the only
+//    number in this kernel sized against a SCENE rather than derived: a basin
+//    wider than 256 columns settles into a ramp of one cell per 256. The honest
+//    fix if that ever matters is to make the reach a uniform the host sets from
+//    --size." It mattered -- at the shipped 2048 default that is EVERY large
+//    body -- and that is now what happens (u.dispReach, set from --size).
+//    The prediction was also exactly right, which is worth recording because it
+//    turns a plausible argument into a law. --scene tank, 244-wide basin, 20000
+//    steps, sweeping --disp-reach (the flag exists so this is measurable and so
+//    the reach has a positive control):
+//
+//        reach        8    16    32    64   128   256
+//        predicted   30    15     7     3     1     0     (244 / reach)
+//        measured    30    14     7     4     2     1
+//
+//    Travel is now a per-material COLUMN (gr_travel) and GR_HOP_JUMP is what it
+//    always really was: the width of the commit-side window, i.e. the largest
+//    travel any row may name. Lowering a material's travel is free; raising
+//    GR_HOP_JUMP is not.
 //  * The walk is clamped to the INTERIOR, not to the halo, because 256 is far
 //    wider than any sane halo. That clamp is what keeps it in bounds; it is also
 //    exactly what running into the STONE halo would have done, so it costs no
@@ -574,8 +590,12 @@ inline bool pc_can_fall_chain(device const uchar4 *src,
 /// land INSIDE the body -- a move into an occupied cell, which is exactly the
 /// lateral chain that duplicates mass. Clamping the rung to the run the target
 /// was seen in makes the landing cell one this scan personally read as void.
-inline uint pc_fit(uint k, uint lo) {
-    const uint hi = min(k, (uint)GR_HOP_JUMP);
+/// `cap` is the MOVER'S OWN travel (gr_travel), not GR_HOP_JUMP. Lowering it
+/// per material is free on the commit side: commit does not know who proposed,
+/// so it always scans all GR_HOP_RUNGS slots, and a material that never emits
+/// the far ones simply never wins them.
+inline uint pc_fit(uint k, uint lo, uint cap) {
+    const uint hi = min(k, cap);
     if (hi < lo || lo == 0u) return 0u;
     const uint v = gr_hop_round(hi);        // largest rung <= hi
     return (v >= lo) ? v : 0u;
@@ -617,13 +637,24 @@ inline uint pc_fit(uint k, uint lo) {
 /// walks over is VOID, so the travel it authorises crosses vacuum only (L9,L10).
 /// `best` carries the distance-1 verdict in (1 = it was a REST, 0 = nothing).
 ///
-/// THE SEARCH RUNS TO `disp`; THE TRAVEL IS CAPPED AT GR_HOP_JUMP. They are
-/// different numbers because they buy different things: the search reach sets
-/// the SETTLED ANGLE (RULE 2) and is paid, in propose, only by cells that have a
-/// clear run along their own row; the travel cap sets the commit-side winner
-/// scan at six slots a side (L8) and only buys SPEED. A LOADED mover stops
-/// scanning once it holds a full-cap REST, because a drop found beyond that
-/// point would round to the same travel anyway.
+/// THE SEARCH RUNS TO `disp`; THE TRAVEL IS CAPPED AT `cap`. They are different
+/// numbers because they buy different things, and they are now different
+/// COLUMNS because they buy them per material:
+///
+///     disp = gr_disp(id, u.dispReach)   the SETTLED ANGLE, arctan(1/disp).
+///            Paid in propose, only by cells with a clear run along their own
+///            row. This is the shape a material comes to rest in.
+///     cap  = gr_travel(id)              the SPEED, in cells per step. Bounded
+///            by GR_HOP_JUMP because commit scans one slot per legal distance
+///            on every void cell in the world (L8) and cannot know who
+///            proposed. This is how long it takes to get there.
+///
+/// Splitting them is what lets viscosity exist on screen. Water and oil settle
+/// at 0.22 and 3.58 degrees, which is a difference you have to wait seconds to
+/// read; water and oil travelling 64 and 4 cells a step is a difference you can
+/// see in a glance. Both halves are real viscosity and the table now says both.
+/// A LOADED mover stops scanning once it holds a full-cap REST, because a drop
+/// found beyond that point would round to the same travel anyway.
 ///
 /// `dx` is +1 or -1. `vs` is the mover's own gravity step in cells (already
 /// signed by `rises`), so "the cell below the target" is written once and means
@@ -635,7 +666,7 @@ inline uint pc_fit(uint k, uint lo) {
 /// STONE there, and unlike the halo it cannot vary with --halo.
 inline uint pc_disperse(device const uchar4 *src,
                         int ii, int dx, int vs,
-                        uint den, bool rises, uint disp, uint myId,
+                        uint den, bool rises, uint disp, uint cap, uint myId,
                         bool loaded, bool slider, bool crossed,
                         uint best, bool bestProd, thread bool &prodOut)
 {
@@ -657,7 +688,7 @@ inline uint pc_disperse(device const uchar4 *src,
             // travel cap can reach. Anything that is not the mover's own kind
             // ends the walk, which is what keeps STONE opaque and containment
             // (L9) intact.
-            if (!slider || mt != myId || k >= (uint)GR_HOP_JUMP) break;
+            if (!slider || mt != myId || k >= cap) break;
             runStart = 0u;                  // a new void run starts after this
             continue;                       // matter is never a landing spot
         }
@@ -666,7 +697,7 @@ inline uint pc_disperse(device const uchar4 *src,
         // The rung this k would actually be travelled at. 0 means "no rung of
         // the ladder lands inside this void run at or before k", i.e. the spot
         // exists but is unreachable in one step.
-        const uint t = pc_fit(k, runStart);
+        const uint t = pc_fit(k, runStart, cap);
 
         // Does landing here LOWER the mover? That is the whole of RULE 1's
         // productivity test, and it is one load.
@@ -693,7 +724,7 @@ inline uint pc_disperse(device const uchar4 *src,
             bestAny = t;
             anyProd = prodHere;
         }
-        if (k > (uint)GR_HOP_JUMP && (loaded || anyProd)) break;
+        if (k > cap && (loaded || anyProd)) break;
     }
     prodOut = anyProd;
     return bestAny;
@@ -866,7 +897,8 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
             // formality -- but it is also HALO-INVARIANT, which clamping to the
             // padded edge would not be. It gives the same answer as running
             // into the STONE halo and stopping.
-            const uint disp  = gr_disp(id);
+            const uint disp  = gr_disp(id, u.dispReach);
+            const uint cap   = gr_travel(id);
             const uint dispL = min(hasL ? disp : 1u, gid.x);
             const uint dispR = min(hasR ? disp : 1u, u.size - 1u - gid.x);
 
@@ -881,12 +913,12 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
             uint kL, kR;
             if      (deepL)        { kL = 1u; }
             else if (fL1 || pathL) { kL = pc_disperse(src, ii, -1, vs, den, rises,
-                                                      dispL, id, loaded, slider, !fL1,
+                                                      dispL, cap, id, loaded, slider, !fL1,
                                                       fL1 ? 1u : 0u, lipL, prodL); }
             else                   { kL = tgtL ? 1u : 0u; }   // a distance-1 SWAP
             if      (deepR)        { kR = 1u; }
             else if (fR1 || pathR) { kR = pc_disperse(src, ii, +1, vs, den, rises,
-                                                      dispR, id, loaded, slider, !fR1,
+                                                      dispR, cap, id, loaded, slider, !fR1,
                                                       fR1 ? 1u : 0u, lipR, prodR); }
             else                   { kR = tgtR ? 1u : 0u; }
 

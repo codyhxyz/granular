@@ -332,7 +332,8 @@ private final class Renderer: NSObject, MTKViewDelegate {
         enc.setTexture(grid.srcTexture, index: 0)
         enc.setBuffer(counterBuf, offset: 0, index: 1)
         var u = grid.uniforms(step: sim.step, pass: 0, seed: opts.seed,
-                              chainDepth: opts.chainDepth, doubleBuffer: sim.doubleBuffer)
+                              chainDepth: opts.chainDepth, dispReach: sim.dispReach,
+                              doubleBuffer: sim.doubleBuffer)
         enc.setBytes(&u, length: MemoryLayout<GRUniforms>.stride, index: 3)
         enc.dispatchThreads(MTLSize(width: grid.size, height: grid.size, depth: 1),
                             threadsPerThreadgroup: countTG)
@@ -347,7 +348,8 @@ private final class Renderer: NSObject, MTKViewDelegate {
         enc.setFragmentTexture(grid.srcTexture, index: 0)
 
         var u = grid.uniforms(step: sim.step, pass: 0, seed: opts.seed,
-                              chainDepth: opts.chainDepth, doubleBuffer: sim.doubleBuffer)
+                              chainDepth: opts.chainDepth, dispReach: sim.dispReach,
+                              doubleBuffer: sim.doubleBuffer)
         enc.setFragmentBytes(&u, length: MemoryLayout<GRUniforms>.stride, index: 3)
 
         let cur = controls.cursorCell()

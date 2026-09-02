@@ -21,6 +21,7 @@ final class Simulator {
     let scheme: Scheme
     let seed: UInt32
     let chainDepth: Int
+    let dispReach: Int
     let doubleBuffer: Bool
     let passes: [CompiledPass]
 
@@ -35,6 +36,9 @@ final class Simulator {
         self.scheme = opts.scheme
         self.seed = opts.seed
         self.chainDepth = opts.chainDepth
+        // 0 means "the world", which is the only value that can never be the
+        // binding constraint on levelling. See GRUniforms.dispReach.
+        self.dispReach  = opts.dispReach > 0 ? opts.dispReach : opts.size
         self.doubleBuffer = opts.scheme.usesDoubleBuffer(forced: opts.doubleBuffer)
 
         let tgOverride = threadgroupOverride ?? opts.threadgroup
@@ -63,7 +67,8 @@ final class Simulator {
         enc.setBuffer(grid.grids[dstIdx], offset: 0, index: 1)
         enc.setBuffer(grid.intent,        offset: 0, index: 2)
         var u = grid.uniforms(step: step, pass: passIndex, seed: seed,
-                              chainDepth: chainDepth, doubleBuffer: doubleBuffer)
+                              chainDepth: chainDepth, dispReach: dispReach,
+                              doubleBuffer: doubleBuffer)
         enc.setBytes(&u, length: MemoryLayout<GRUniforms>.stride, index: 3)
         enc.setBuffer(grid.debug, offset: 0, index: 4)
 

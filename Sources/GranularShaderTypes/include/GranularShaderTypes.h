@@ -31,11 +31,22 @@
 //                              roll, so two adjacent grains of the same
 //                              material do not roll in lockstep.
 //      byte 2 (B)   regB       ZERO-INITIALISED. Fuel, timers, budgets.
-//                              Nothing in the engine reads it yet; a
-//                              transported-with-decrement mechanism (PRINCIPLES
-//                              §7) is the missing consumer and is step-4 work.
-//      byte 3 (A)   flags      bit 0 = FLOW (last lateral spread direction).
-//                              Bits 1..7 reserved.
+//                              LIVE. It is a saturating AGE: pc_age() advances
+//                              it by one every step for any material with a
+//                              DECAY ROW, and the row fires when it reaches the
+//                              row's lifetime (GranularCommon.h, "DECAY ROWS").
+//                              That is PRINCIPLES §7's transported-with-decrement,
+//                              and it decides FIRE->SMOKE, STEAM->WATER and
+//                              SMOKE->EMPTY. Render.metal shades by it.
+//                              (This paragraph previously read "Nothing in the
+//                              engine reads it yet". It has been false since the
+//                              decay rows shipped, in the header every other file
+//                              includes, and it cost at least one agent a wasted
+//                              pass. If you change the engine, change this.)
+//      byte 3 (A)   flags      bit 0    = FLOW, the last lateral spread
+//                                         direction (0 = left, 1 = right).
+//                              bits 1-3 = MOMENTUM, the rung last taken.
+//                              bits 4-7 reserved.
 //
 //  The material field is NO LONGER density-ordered. Density is a COLUMN in the
 //  property table (Kernels/Materials.h), which is what lets material ids be
@@ -62,8 +73,30 @@
 /// bounds. Must be a power of two >= GR_MAT_COUNT.
 #define GR_MAT_MAX   16
 
-/// flags byte
-#define GR_F_FLOW 1     // 0 = prefers left, 1 = prefers right
+// ---------------------------------------------------------------------------
+//  FLAGS BYTE
+// ---------------------------------------------------------------------------
+//  Read from the SOURCE cell's own state at time t and never from anything
+//  mutated mid-pass. That is not a style rule: propose and commit both evaluate
+//  the move ordering, and L1 in ProposeCommit.metal requires "a strict total
+//  order evaluated identically by both threads". A flag read from a mutated
+//  cell would make the two disagree, which is a determinism bug.
+
+#define GR_F_FLOW 1     // bit 0: 0 = prefers left, 1 = prefers right
+
+/// bits 1..3 -- MOMENTUM: which rung this cell last actually took, so the
+/// ladder can be biased toward repeating it. Values are the rung indices
+/// 0..4 (V, VL, VR, L, R) plus GR_M_HOP for a multi-cell lateral, and
+/// GR_M_NONE for "did not move".
+///
+/// A bias only touches what a mover TRIES FIRST, never what it may LAND ON --
+/// containment lives in pc_can_enter, so the sealed vessel is safe by
+/// construction, and reordering rungs changes WHICH permutation you get, not
+/// WHETHER it is one, so conservation is untouched.
+#define GR_F_MOM_SHIFT 1
+#define GR_F_MOM_MASK  (7 << GR_F_MOM_SHIFT)
+#define GR_M_HOP  5
+#define GR_M_NONE 7
 
 // ---------------------------------------------------------------------------
 //  MOVEMENT LADDER (PRINCIPLES §3)
@@ -160,15 +193,36 @@ typedef struct {
     /// straight rung is deterministic, toppling is not.
     GR_U8 toppleP;
     /// Probability /255 that a LATERAL rung is taken when it is legal.
-    /// This is viscosity / dispersion, expressed the only way PRINCIPLES §6
-    /// allows: as a probability, not as a multi-cell hop.
+    ///
+    /// THIS IS A RATE, NOT A DISTANCE, AND IT IS NOT VISCOSITY. It used to be
+    /// documented as "viscosity / dispersion, expressed the only way PRINCIPLES
+    /// §6 allows: as a probability, not as a multi-cell hop", and the shipped
+    /// engine has been a multi-cell hop since 49e8f44. Worse, the claim was
+    /// self-defeating: a probability cannot change the SET of states in which no
+    /// transition is legal, so it can never move a settled shape. Dispersion is
+    /// the `ladder` field's top three bits and speed is `travel` below; all this
+    /// byte does is decide how often a legal lateral is taken, i.e. how fast a
+    /// body relaxes onto a shape those two already fixed.
     GR_U8 lateralP;
     /// Tag-class bitmask (GR_TAG_*). Reaction rows may match a tag instead of a
     /// material id, so one row covers a whole class (PRINCIPLES §8).
     GR_U8 tags;
     /// Base colour. Presentation only; modulated per-cell by regA.
     GR_U8 r, g, b;
-    GR_U8 _pad;
+    /// MAXIMUM CELLS TRAVELLED LATERALLY IN ONE STEP. The speed half of the
+    /// liquid; the dispersion class in `ladder` is the shape half.
+    ///
+    /// They are different questions and they were one number until this column
+    /// existed: HOW FLAT does this material settle (arctan(1/dispersion)) versus
+    /// HOW FAST does it get there. Without the split, every liquid moved at the
+    /// same maximum speed and the only thing separating water from oil on screen
+    /// was a settled angle you have to wait seconds to see -- so a viscosity rank
+    /// that exists in the data was invisible in the product.
+    ///
+    /// Powers of two in [2, GR_HOP_JUMP]; `gr_travel` clamps and rounds, so a
+    /// bad value here degrades rather than corrupting. It is a RATIO against
+    /// water, which is the family reference at the architectural maximum.
+    GR_U8 travel;
 } GRMaterial;
 
 // Tag classes. Keep this list short -- PRINCIPLES §8 budgets design attention
@@ -233,6 +287,18 @@ typedef struct {
     GR_UINT seed;       // world seed, for any hash the kernel wants
     GR_UINT chainDepth; // propose/commit downward scan depth (default 16). The
                         // halo is guaranteed >= chainDepth.
+    GR_UINT dispReach;  // HOW FAR THE WIDEST-DISPERSING MATERIAL MAY SEE along
+                        // its own row, in cells. The host sets it from --size,
+                        // because it is a question about the WORLD and not about
+                        // the material: a surface only flattens as far as it can
+                        // see, so a basin wider than the reach settles into a
+                        // ramp of one cell per `reach` columns instead of
+                        // levelling. It was a compile-time 256 -- the only number
+                        // in the kernel sized against a SCENE rather than derived
+                        // -- which meant every body wider than 256 cells ramped,
+                        // i.e. every large body at the shipped 2048 default.
+                        // Only dispersion class 7 reads it; every other class is
+                        // an absolute distance in cells and stays one.
     GR_UINT flags;      // see GR_FLAG_* below
 } GRUniforms;
 

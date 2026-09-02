@@ -48,6 +48,19 @@ struct Options {
     var halo: Int = 16
     var chainDepth: Int = 16
 
+    /// HOW FAR THE WIDEST-DISPERSING MATERIAL MAY SEE along its own row, in
+    /// cells. 0 means "derive from --size", which is the right answer for every
+    /// ordinary run: a liquid surface only flattens as far as it can see, so a
+    /// reach short of the world's width settles a wide basin into a RAMP of one
+    /// cell per `reach` columns instead of levelling it.
+    ///
+    /// The flag exists so that fact is MEASURABLE rather than argued. It is the
+    /// positive control for the reach: shorten it and the ramp must appear, in
+    /// proportion. A knob whose effect no instrument can see is exactly what
+    /// PRINCIPLES 12 says to delete, and this reach was a compile-time constant
+    /// with no instrument for its whole life.
+    var dispReach: Int = 0
+
     /// nil = use the scheme's default threadgroup shape.
     var threadgroup: (w: Int, h: Int)? = nil
     var sweepThreadgroups: Bool = false
@@ -119,6 +132,11 @@ struct Options {
       --batch N          Steps per command buffer (default 1)
       --halo N           WALL border thickness, even, >= chain depth (default 16)
       --chain-depth N    propose/commit downward scan depth (default 16)
+      --disp-reach N     how far a class-7 (dead-levelling) liquid may SEE
+                         along its own row, in cells. 0 = derive from --size,
+                         which is the default and what you want. Set it short
+                         to make the terminal ramp appear: a basin W wide
+                         settles to a spread of about W/reach.
       --tg WxH           Threadgroup shape override, e.g. --tg 32x8
       --sweep-tg         Bench a set of threadgroup shapes, one RESULT each
       --double-buffer    Margolus: use ping-pong instead of in-place
@@ -190,6 +208,7 @@ struct Options {
             case "--batch":         o.batch = try nextInt("--batch")
             case "--halo":          o.halo = try nextInt("--halo")
             case "--chain-depth":   o.chainDepth = try nextInt("--chain-depth")
+        case "--disp-reach":    o.dispReach  = try nextInt("--disp-reach")
             case "--verify-every":  o.verifyEvery = try nextInt("--verify-every")
             case "--scale":         o.windowScale = try nextInt("--scale")
             case "--double-buffer": o.doubleBuffer = true

@@ -894,7 +894,7 @@ struct SceneProbe {
             }
             if wanted.contains(.level), let b = geom.basin {
                 out.append("step=\(step) " + Measure.level(
-                    v, material: Int(GR_WATER),
+                    v, material: geom.levelMaterial,
                     x0: b.x0, x1: b.x1, floorY: geom.floorY).line())
             }
             if wanted.contains(.order) {
@@ -919,7 +919,7 @@ struct SceneProbe {
                                       yMin: geom.reposeY0).line())
         }
         if wanted.contains(.level), let b = geom.basin {
-            out.append(Measure.level(v, material: Int(GR_WATER),
+            out.append(Measure.level(v, material: geom.levelMaterial,
                                      x0: b.x0, x1: b.x1, floorY: geom.floorY).line())
         }
         if wanted.contains(.order) {
