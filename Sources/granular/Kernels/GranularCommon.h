@@ -94,71 +94,60 @@
 #define GR_DECAY GR_TAG_MATCH(0)
 
 // ---------------------------------------------------------------------------
-//  THE SIXTH RUNG BIT -- "this material may hop MORE than one cell laterally"
+//  THE DISPERSION COLUMN -- ladder bits 5..7, and the one integer that makes a
+//  liquid a liquid.
 // ---------------------------------------------------------------------------
 //  The contract's ladder byte names five rungs in bits 0..4 (GR_RUNG_V ..
-//  GR_RUNG_R) and leaves bits 5..7 free. Bit 5 is claimed here, ahead of the
-//  data, exactly like GR_DECAY above: it is a LADDER COLUMN, read by the one
-//  evaluator, never branched on by material id.
+//  GR_RUNG_R) and leaves bits 5..7 free. Those three bits are claimed here,
+//  ahead of the data, exactly like GR_DECAY above: they are a LADDER COLUMN,
+//  read by the one evaluator, never branched on by material id.
 //
-//      GR_RUNG_HOP clear -> LOOK 2,             JUMP 2
-//      GR_RUNG_HOP set   -> LOOK GR_HOP_LOOK,   JUMP GR_HOP_JUMP
+//      ladder bits 5..7  =  DISPERSION CLASS, 0..7
+//      class             ->  DISPERSION DISTANCE in cells (gr_disp)
+//        0  0    static / no lateral reach at all
+//        1  1    one cell -- "wet sand"
+//        2  2    SAND, LAVA          repose arctan(1/2)  = 26.57 deg
+//        3  4
+//        4  8
+//        5  16   OIL                 repose arctan(1/16) =  3.58 deg
+//        6  64   SMOKE, STEAM
+//        7  256  WATER               repose arctan(1/256)=  0.22 deg
 //
-//  TWO NUMBERS, NOT ONE, AND THEY DO DIFFERENT JOBS. See the LATERAL RUN
-//  section of ProposeCommit.metal's header for the derivation:
+//  THE DIFFERENCE BETWEEN A POWDER AND A LIQUID IS THIS ONE INTEGER: how many
+//  cells sideways a cell may search, when it cannot go down, for the NEAREST
+//  CELL IT COULD FALL FROM. It is a RANK, not a magnitude: the only thing the
+//  evaluator does with it is walk that many cells, and there is no continuum
+//  between "sees two cells" and "sees the whole basin".
 //
-//      LOOK sets the SETTLED ANGLE.  A heap stops at arctan(1 / look), because
-//           look is how far a surface cell can see a place worth going. Look 1
-//           is 45 degrees -- the machined pyramid the PRD rejects. Look 2 is
-//           26.57 degrees, which is a sand pile. Look 256 is 0.2 degrees across
-//           a 256-wide basin, i.e. dead level, which is what water must do.
+//  IT SETS THE SETTLED ANGLE, AND IT IS THE ONLY THING THAT DOES. A heap stops
+//  at arctan(1 / disp) -- see RULE 1 in ProposeCommit.metal for the derivation
+//  and the proof that no probability can move it. Class 2 is a sand pile; class
+//  7 is dead level across any basin narrower than 256 columns, which is the
+//  whole of PRD criterion 5.
 //
-//      JUMP sets the SPEED.  It is how far the cell actually travels in one
-//           step, so basin levelling is O(n^2 / jump).
-//
-//  Splitting them is what makes both affordable. LOOK is paid on the propose
-//  side by SURFACE cells only, and it stops at the first occupied cell, so a
-//  settled pool pays 1-2 loads. JUMP is paid on the commit side by every VOID
-//  cell in the winner scan, so it is the one that has to stay small.
-#define GR_RUNG_HOP 32
+//  IT ALSO SETS THE SPEED, because the mover travels to the landing spot it
+//  found rather than one cell per step. That is why the two used to be separate
+//  numbers (a "look" and a "jump") and are now one: the old rule looked for a
+//  reason to move and then hopped as FAR AS IT COULD, which is what threw
+//  detached droplets 64 cells across an empty tank. Scanning for the NEAREST
+//  landing spot makes the answer and the distance the same number.
+#define GR_DISP_SHIFT 5
+#define GR_DISP_MASK  (7u << GR_DISP_SHIFT)
 
-/// The lateral look/jump of a material WITHOUT GR_RUNG_HOP, in cells.
-/// 2 is not a magnitude, it is "one cell of run past the blocked diagonal":
-/// the smallest look that is not 45 degrees. See the LATERAL RUN section of
-/// ProposeCommit.metal.
-#define GR_HOP_SHORT 2
+/// Wrap a dispersion CLASS (0..7) for OR-ing into a ladder byte.
+#define GR_DISP(c) (((c) & 7) << GR_DISP_SHIFT)
 
-/// How far a material WITH GR_RUNG_HOP looks for somewhere worth flowing to.
-/// Sized to be >= the widest basin any acceptance scene builds (PRD criterion 5
-/// is a 256-wide tank), because a surface only flattens as far as it can see:
-/// the terminal profile is a ramp of one cell per `look` columns.
-#define GR_HOP_LOOK 256
-
-/// How far a material WITH GR_RUNG_HOP may TRAVEL in one step. Must be a power
-/// of two: hop distances are QUANTISED to powers of two (see gr_hop_code), so
+/// The largest distance a cell may actually TRAVEL in one step. Must be a power
+/// of two: travel distances are QUANTISED to powers of two (see gr_hop_code), so
 /// this is also the last rung of the ladder 2, 4, 8, 16, 32, 64.
 ///
-/// It is a SPEED knob and nothing else -- it cannot move the settled angle,
-/// which is arctan(1/look). Doubling it roughly halves the time a basin takes
-/// to level and adds exactly ONE slot to the commit-side winner scan.
-///
-/// MEASURED, both halves of the trade, on an M5. Levelling is --scene tank
-/// --size 256 --seed 7; cost is --bench --size 2048 --steps 200 --batch 8,
-/// against the same tree with the whole lateral run reverted (1.04 / 3.25 ms):
-///
-///    JUMP  rungs   default   soup    tank level=1 at   tank FIXED POINT at
-///      2     1     1.23 ms  3.80 ms      22500              24250
-///      8     3     1.37 ms  4.04 ms       7000               8750
-///     32     5     1.48 ms  4.10 ms       3250               5000
-///     64     6     1.54 ms  4.12 ms       2500               4250
-///
-/// Nine times the levelling speed for a quarter of the cost of the first rung.
-/// The scan is logarithmic and the levelling is linear, so this trade only gets
-/// better with distance; 64 is where it stops mattering, because 64 is already
-/// a quarter of the 256-column basin.
+/// It is a cap on the DISTANCE, never on the SEARCH: a class-7 material still
+/// sees 256 cells and still settles at arctan(1/256); it merely takes four steps
+/// rather than one to cross a 256-cell gap. The cap is what keeps the
+/// commit-side winner scan at six slots a side (L8) instead of two hundred.
 #define GR_HOP_JUMP 64
 
-/// Number of quantised hop rungs: 2, 4, ... GR_HOP_JUMP.
+/// Number of quantised travel rungs: 2, 4, ... GR_HOP_JUMP.
 #define GR_HOP_RUNGS 6
 
 #include "Materials.h"
@@ -282,10 +271,14 @@ inline uint gr_intent_kind(uint code) { return (code - 1u) % (uint)GR_I_KINDS; }
 //
 //      code = GR_I_CODE_COUNT + (log2(k) - 1) * 2 + (moving right ? 1 : 0)
 //
-//  THE DISTANCE IS IN THE CODE, AND THAT IS THE WHOLE SOUNDNESS ARGUMENT
+//  THE DISTANCE IS IN THE CODE, and that is what keeps the rungs unconfusable
 //  (lemma L8 in ProposeCommit.metal). A destination looking for the cell that
-//  hopped into it tests slot k against exactly the code for distance k, so two
-//  cells at different distances can never both claim it.
+//  hopped into it tests rung k against exactly the code for distance k, so a
+//  cell at rung i is never mistaken for a cell at rung j. Since the sliding
+//  layer (L12) lets a hop path cross the mover's own material, TWO cells on one
+//  side really can both name the same destination, at two different rungs; the
+//  destination resolves that by scanning the rungs NEAREST FIRST and taking the
+//  first match, which is a strict total order and so still single-valued.
 //
 //  WHY QUANTISED. The destination has to test one slot per LEGAL DISTANCE, and
 //  it pays that on every void cell in the world. Linear distances make the
@@ -311,24 +304,30 @@ inline bool gr_hop_right(uint code) { return ((code - GR_I_HOP_BASE) & 1u) != 0u
 /// Round a travel distance DOWN onto the quantised ladder. 1 stays 1 (that is
 /// the ordinary distance-1 rung, not a hop); anything above becomes the largest
 /// power of two that fits.
+///
+/// CALLERS MUST NOT USE THIS RAW ON A TRAVEL DISTANCE. Rounding down is only
+/// safe when every cell between the mover and the target is void; under L12 a
+/// hop path may be matter, and a naively rounded travel would land inside the
+/// body. ProposeCommit's pc_fit is the guarded form and is the only caller.
 inline uint gr_hop_round(uint k) {
     return (k < 2u) ? k : (1u << (31u - clz(k)));
 }
 
-/// How far `id` may TRAVEL laterally in one step. Pure table read -- no branch
-/// on material id.
-inline uint gr_hop_jump(uint id) {
-    return ((gr_ladder(id) & (uint)GR_RUNG_HOP) != 0u)
-         ? (uint)GR_HOP_JUMP
-         : (uint)GR_HOP_SHORT;
-}
-
-/// How far `id` may SEE along its own row when deciding whether moving that way
-/// is worth anything. Always >= gr_hop_jump.
-inline uint gr_hop_look(uint id) {
-    return ((gr_ladder(id) & (uint)GR_RUNG_HOP) != 0u)
-         ? (uint)GR_HOP_LOOK
-         : (uint)GR_HOP_SHORT;
+/// DISPERSION DISTANCE of `id`, in cells: how far along its own row it may scan
+/// for the nearest cell it could fall from. Pure ladder-column read -- the
+/// branch is on the CLASS, never on the material id, exactly as gr_ladder's
+/// rung bits are.
+///
+/// The ladder 0,1,2,4,8,16,64,256 is deliberately not a clean power series at
+/// the top: classes 0..5 are the range where one cell of reach visibly changes
+/// the repose angle, and 6 and 7 are the two "a liquid, not a powder" values
+/// (a screenful, and wider than any acceptance scene). Spending three of the
+/// eight codes on 32 / 128 / 512 would buy nothing anybody can see.
+inline uint gr_disp(uint id) {
+    const uint c = (gr_ladder(id) & GR_DISP_MASK) >> GR_DISP_SHIFT;
+    if (c == 0u) return 0u;
+    if (c <= 5u) return 1u << (c - 1u);     // 1, 2, 4, 8, 16
+    return (c == 6u) ? 64u : 256u;
 }
 
 // --- reaction table -------------------------------------------------------

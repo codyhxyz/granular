@@ -92,7 +92,7 @@
 //    5. LAVA toppleP        -- swept 0/32/128/255 against `lavawater`: a <=10%
 //                              effect, entirely dominated by lateralP -> 255.
 //
-//  THOSE SWEEPS PREDATED THE LATERAL RUN (look/jump, RULE 1 in
+//  THOSE SWEEPS PREDATED THE DISPERSION SCAN (RULE 1 in
 //  ProposeCommit.metal) that replaced the one-cell lateral rung, and a lateral
 //  move is now refused unless it is worth something, so a knob measured as dead
 //  under the old rule might have woken up. RE-RUN AGAINST THE NEW RULE, all of
@@ -252,29 +252,34 @@
 //  angle is a property of the RUNG SET, not of any probability, and with no
 //  lateral rung the steepest slope on which no grain has a legal move is 45.
 //
-//  So both classes below own the lateral rung, and they differ by ONE BIT:
+//  So every mobile class below owns the lateral rung, and they differ by ONE
+//  NUMBER -- the DISPERSION CLASS in ladder bits 5..7 (see GranularCommon.h):
 //
-//      GR_LADDER_GRANULAR   lateral LOOK GR_HOP_SHORT (2)  -> 26.57 degrees
-//      GR_LADDER_FLUID      lateral LOOK GR_HOP_LOOK  (256) ->  0.22 degrees
+//      GR_LADDER_GRANULAR    dispersion 2    -> 26.57 degrees   SAND
+//      GR_LADDER_LIQ(5)      dispersion 16   ->  3.58 degrees   OIL
+//      GR_LADDER_LIQ(7)      dispersion 256  ->  0.22 degrees   WATER
 //
-//  arctan(1/look). See "THE LATERAL RUN" in ProposeCommit.metal for the
-//  derivation, and note that it is the LOOK that sets the angle, never the
-//  JUMP -- the jump is a speed knob and cannot move a settled state at all.
-//  This is a RANK-like structural value, not a fitted one: it is read only as
-//  a rung length and there is no continuum between the two.
+//  arctan(1/dispersion). See "RULE 1" in ProposeCommit.metal for the
+//  derivation. It is the DISPERSION that sets the angle and nothing else does;
+//  toppleP and lateralP set only the RATE at which a heap relaxes onto it.
+//  This is a RANK-like structural value, not a fitted one: the evaluator does
+//  nothing with it but walk that many cells.
 //
 //  MEASURED, --scene pile --size 256 --seed 7, carried to a hash fixed point:
-//  26.35 degrees. Predicted arctan(1/2) = 26.57. The 0.2 is the staircase
+//  26.28 degrees. Predicted arctan(1/2) = 26.57. The 0.3 is the staircase
 //  fitting a straight line to a profile that is only piecewise 1-in-2.
 // ---------------------------------------------------------------------------
-//  GR_LADDER_FLUID IS ALSO THE GAS CLASS. The contract's GR_LADDER_GAS was
+//  GR_LADDER_LIQ IS ALSO THE GAS CLASS. The contract's GR_LADDER_GAS was
 //  never a different rung set from GR_LADDER_LIQUID -- it is the same five
 //  rungs with `rises` set, and the sign is applied once, in gr_rung_dir(). So
-//  SMOKE and STEAM take GR_LADDER_FLUID with rises = 1 and there is no third
+//  SMOKE and STEAM take GR_LADDER_LIQ with rises = 1 and there is no third
 //  macro. A gas reads "LOADED" as "something is underneath me", which is the
 //  same sentence with the sign applied, and is why a cloud still disperses.
-#define GR_LADDER_GRANULAR (GR_LADDER_POWDER | GR_RUNG_L | GR_RUNG_R)
-#define GR_LADDER_FLUID    (GR_LADDER_LIQUID | GR_RUNG_HOP)
+#define GR_LADDER_GRANULAR (GR_LADDER_POWDER | GR_RUNG_L | GR_RUNG_R | GR_DISP(2))
+
+/// The five liquid/gas rungs plus an explicit dispersion class. Every liquid
+/// names its own: that is the whole point of the column.
+#define GR_LADDER_LIQ(c)   (GR_LADDER_LIQUID | GR_DISP(c))
 
 // ---------------------------------------------------------------------------
 //  THE PROPERTY TABLE.  One row per material id, sized GR_MAT_MAX.
@@ -340,7 +345,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  and for the contract's GR_LADDER_POWDER -- [V, VL, VR], no lateral rung --
 //  that slope is 45 degrees at every value of toppleP. Machined pyramid.
 //
-//  SAND NOW OWNS THE LATERAL RUNG (GR_LADDER_GRANULAR) with a LOOK of 2, and
+//  SAND NOW OWNS THE LATERAL RUNG (GR_LADDER_GRANULAR) with a DISPERSION of 2, and
 //  the settled slope is arctan(1/2) = 26.57 degrees. The old note said this was
 //  impossible -- "any non-zero lateralP on a powder makes every surface step
 //  decay and the pile flattens all the way to 0; 45 and 0 are the only two
@@ -483,7 +488,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  thing a player paints. PRD criterion 5 itself -- levels across a 256 tank
 //  AND quiesces -- is met outright; it is only the 10-second stretch target
 //  that is not, and it is 7x better than the 142 s the same scene used to need.
-    {   6 /* rank */, GR_LADDER_FLUID, 0, 1, 0,
+    {   6 /* rank */, GR_LADDER_LIQ(7) /* disp 256 */, 0, 1, 0,
         255 /* ratio: always -- a liquid never refuses a diagonal */,
         255 /* fitted:AC5 -- sweep above, monotone; also the lateralP family
                reference at 1.00. No headroom: lower is strictly slower, on
@@ -539,7 +544,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //    * toppleP. Swept 255/128/64/32/16 on the tank at lateralP 255: level=1 at
 //      step 2500 at EVERY value. The diagonal rung is not a viscosity knob for
 //      anybody -- the same thing LAVA's row found.
-//    * dropping GR_RUNG_HOP (the GR_LADDER_LIQUID shape: look 2, jump 2). This
+//    * dropping the dispersion class to 2 (the bare GR_LADDER_LIQUID shape). This
 //      is a dramatic lag and it is the WRONG BEHAVIOUR: the tank freezes at
 //      spread 110 forever, i.e. oil would settle at sand's 26.5-degree repose
 //      and NEVER level. It also inverts the viscosity rank on screen, because
@@ -560,7 +565,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  32534-cell pool, i.e. hash decorrelation, not dispersion. `layers` is
 //  insensitive by construction (above). The byte is visible in the window and
 //  nowhere else.
-    {   5 /* rank */, GR_LADDER_FLUID, 0, 1, 0,
+    {   5 /* rank */, GR_LADDER_LIQ(5) /* disp 16 */, 0, 1, 0,
         255 /* ratio: always */,
         128 /* ratio: 0.50 of water, rank-bounded by lava(64) < oil < water(255)
                -- the largest lag the rank allows, and measured: 3000 steps to
@@ -641,7 +646,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  stone, steam peaking at 429 and every cell of it back to water, done in 8 s.
 //  IF AC7 EVER NEEDS SHAPING AGAIN, THE KNOB IS THE QUENCH PROBABILITY ON THE
 //  REACTION ROW, NOT THIS BYTE.
-    {   8 /* rank */, GR_LADDER_FLUID, 0, 1, 0,
+    {   8 /* rank */, GR_LADDER_LIQ(2) /* disp 2 */, 0, 1, 0,
         255 /* ratio: always -- the liquid family value, same as water and oil.
                Was 128; swept 0/32/128/255 and the effect is <=10% and
                non-monotone, so it was an unfittable knob and is now pinned. */,
@@ -712,7 +717,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  The density rank is honest and completely unread (displaceable = 0 makes
 //  pc_can_enter reject before it ever compares densities).
     {   1 /* rank -- unread, see the density note above */,
-        GR_LADDER_ANCHORED, 1, 0, 0,
+        GR_LADDER_ANCHORED | GR_DISP(2) /* disp 2 */, 1, 0, 0,
          24 /* fitted:AC8 -- sweep above. Flicker, not flight. 0 leaves 569
                cells unburnt, 255 leaves 2565; 24 leaves 357. */,
          24 /* fitted:AC8 -- same knob, same sweep; keep the two equal */,
@@ -746,7 +751,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  on the two columns that ARE grounded: colour, and lifetime (160 vs 96).
 //  If a plume ever needs shaping, the instrument has to come first: a measured
 //  plume WIDTH at a fixed height above a fixed source.
-    {   2 /* rank */, GR_LADDER_FLUID,  1, 1, 0,
+    {   2 /* rank */, GR_LADDER_LIQ(6) /* disp 64 */,  1, 1, 0,
         255 /* ratio: always -- a gas never refuses an opening. Was 224; see
                the sweep above, no instrument responds to this byte. */,
         255 /* ratio: always -- same */,
@@ -762,7 +767,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  on the same evidence -- see the SMOKE row. What used to be here was 192
 //  against smoke's 224, justified as "lower than smoke so plumes stay dense";
 //  no instrument in the repository can see the difference, so it was a guess.
-    {   3 /* rank */, GR_LADDER_FLUID,  1, 1, 0,
+    {   3 /* rank */, GR_LADDER_LIQ(6) /* disp 64 */,  1, 1, 0,
         255 /* ratio: always -- a gas never refuses an opening. Was 192. */,
         255 /* ratio: always -- same */,
         0,

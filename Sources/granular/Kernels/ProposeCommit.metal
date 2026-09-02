@@ -99,55 +99,76 @@
 //      passes through exactly one of the four.
 //
 //  ---------------------------------------------------------------------------
-//  THE MULTI-CELL LATERAL HOP -- L8, L9, L10
+//  THE DISPERSION SCAN -- L8, L9, L10, L11, L12
 //  ---------------------------------------------------------------------------
-//  A liquid front used to advance ONE cell per step, which is O(n^2) to level
-//  an n-wide basin: the 244-column tank took ~17000 steps to reach spread 1 and
-//  then churned forever. It now reaches spread 1 at step 2500 and a TRUE FIXED
-//  POINT -- byte hash included -- at step 4250. The fix is a lateral
-//  move of distance k >= 2 into a VOID cell whose k-1 intervening cells are all
-//  VOID at time t. This is NOT the lateral chain that KNOWN CRUDENESS forbids
-//  and the difference is the entire point:
+//  WHY A BODY OF LIQUID IS RIGID, WHICH IS THE PROBLEM THIS SECTION SOLVES.
+//  Take a cell in the middle of a pool. Down is its own material; both diagonals
+//  are; both laterals are. Equal density means pc_can_enter refuses every one of
+//  them, so that cell HAS NO LEGAL MOVE AT ALL. Only the skin of a body can act,
+//  and the skin is one cell thick. Two consequences follow and both were visible
+//  in the tank as "the wall stands there shedding droplets for four hundred
+//  steps":
+//
+//    * A FLAT TOP SURFACE OF WIDTH W DRAINS AT ONE CELL PER STEP, because the
+//      only void cell on that row that any of its W cells can reach is the ONE
+//      at the end of it. Everything else on the row is its own kind. So a 65-wide
+//      plateau takes 65 steps to fall by ONE ROW, which is O(W) per row and O(W)
+//      rows: the peak of the tank came down at 1 row per 60 steps and the shape
+//      read as a standing wall.
+//    * THE FACE IS ONLY A CONVEYOR. Every cell of a vertical face can take its
+//      diagonal, so 148 cells move per step -- and the net transport is still one
+//      cell per step, because the face just carries away whatever the plateau
+//      lets go of. High flux, zero throughput. Measuring "cells that moved" hides
+//      this completely; only top_max shows it.
+//
+//  So the mechanism has to answer TWO questions, and they are different:
+//    HOW FAR does a cell travel when it can move?   -> the dispersion column
+//    WHICH cells are allowed to move at all?        -> the sliding layer, L12
+//
+//  A liquid never CHAINS laterally, before or after this change:
 //
 //      a lateral CHAIN moves into a cell that is OCCUPIED and is claimed to be
 //      "provably vacating". That claim rests on L3, which holds only for
-//      direction 0, so the chain is unsound and stays forbidden.
+//      direction 0, so the chain is unsound and stays forbidden. Nothing below
+//      claims that anybody vacates.
 //
-//      a lateral HOP moves into a cell that is ALREADY VOID, and over cells
-//      that are ALREADY VOID. It asserts that nobody vacates. It needs no part
-//      of L3 and cannot be falsified by anybody losing a race.
+//      a lateral HOP moves into a cell that is ALREADY VOID. It asserts only
+//      that nobody ARRIVES. It needs no part of L3 and cannot be falsified by
+//      anybody losing a race. L12 widens what a hop may CROSS; it does not
+//      touch what a hop may LAND ON, which is void and only ever void.
 //
-//  What it DOES break is pc_winner's old assumption that every proposal comes
-//  from a distance-1 neighbour, so the winner scan grows a sixth class and L1
-//  has to be re-proved for it. That is L8.
+//  L8  THE HOP CLASS IS SINGLE-VALUED, BY A STRICT ORDER RATHER THAN BY LUCK.
+//      THE DISTANCE IS PART OF THE CODE: a destination d tests rung k on each
+//      side against exactly gr_hop_code(k, side), the code only a cell k cells
+//      away could have written, so rung i and rung j are never confusable.
 //
-//  L8  THE HOP CLASS IS SINGLE-VALUED, and cheaply so, because THE DISTANCE IS
-//      PART OF THE CODE. A destination d tests slot k (k = 2..jump) on each
-//      side against exactly gr_hop_code(k, side): the code that only a cell k
-//      cells away could have written. Two candidates on the same side would
-//      need cells at distances i < j to BOTH hold hop codes -- but the cell at
-//      distance i lies on the cell at distance j's path, and a hop is proposed
-//      only when every path cell is VOID, while the void proposes nothing ever
-//      (propose's one early return). So the cell at distance i would have to be
-//      simultaneously void and the author of an intent code. At most one
-//      candidate per side, and the two sides are a mirror pair ordered by ONE
-//      hash bit exactly like the other three pairs. L1 holds unchanged.
+//      While every path had to be VOID this gave uniqueness for free -- a nearer
+//      candidate would have had to be a void cell holding an intent byte, and the
+//      void proposes nothing ever. L12 breaks that argument, because matter on a
+//      path DOES propose: two cells at two different rungs on one side can both
+//      hold a code naming d. Uniqueness is therefore now WON rather than
+//      inherited: pc_hop_slot scans the six rungs in a FIXED ORDER, nearest
+//      first, and returns the first match. One winner per side, chosen by a
+//      strict total order that the destination thread and every candidate's own
+//      thread evaluate identically over the same immutable intent bytes. The
+//      losers simply do not move, exactly as a lateral that loses class 4 does.
+//      The two sides remain a mirror pair ordered by ONE hash bit. L1 holds.
 //
-//      Note what is NOT re-verified at the destination: the path. It does not
-//      have to be. The path condition decides whether a proposal is MADE; the
-//      winner scan only decides WHOSE proposal is honoured, and both threads
-//      read the same immutable intent byte. Two evaluations of one pure
-//      function agree, which is the same argument as everywhere else here.
+//      Note what is still NOT re-verified at the destination: the path. It does
+//      not have to be. The path condition decides whether a proposal is MADE; the
+//      winner scan only decides WHOSE proposal is honoured, and both threads read
+//      the same immutable intent byte. Two evaluations of one pure function agree.
 //
-//  L9  A HOP NEVER PASSES THROUGH MATTER, so containment (criterion 10) is
-//      untouched. Every cell it crosses, and the cell it lands in, tested
-//      gr_is_void at time t. STONE is not void, so a hop stops dead at a wall,
-//      and it is purely horizontal, so it cannot cut a diagonal seam. The
-//      corner-touch guard that protects the diagonals has no analogue to need.
+//  L9  A HOP NEVER PASSES THROUGH FOREIGN MATTER, so containment (criterion 10)
+//      is untouched. Every cell it crosses is either VOID or THE MOVER'S OWN
+//      MATERIAL at time t, and the cell it lands in is VOID. STONE is neither, so
+//      a hop stops dead at a wall; and it is purely horizontal, so it cannot cut
+//      a diagonal seam. The sealed vessel holds every material for 2000 steps
+//      with escaped = 0, and the GR_SEAL_SHRINK positive control still fires.
 //
-//      A cell on the path may itself be MOVED INTO by somebody else this step.
+//      A cell on the path may itself be MOVED INTO, or may move away, this step.
 //      That is a rendering curiosity, not a conservation event: the hopper is
-//      transported from its own cell to its own destination, and the path cell
+//      transported from its own cell to its own destination, and each path cell
 //      is written by its own thread from its own winner. No byte is shared.
 //
 //  L10 A HOP IS FREE-ONLY. It never carries a SWAP, so a hop code is never
@@ -155,86 +176,168 @@
 //      destination is genuinely void. Distance 1 remains an ordinary dir 3 /
 //      dir 4 move and is the ONLY lateral that may swap (L5b).
 //
+//  L11 THE SCAN IS SUPPORT-FOLLOWING, SO IT CANNOT MANUFACTURE A DROPLET.
+//      This is the lemma the previous rule did not have, and the one the flying
+//      droplets came from. Walking outward, every VOID cell is classified by the
+//      cell BELOW it, and there are exactly three kinds:
+//
+//          FLAT REST      below is not enterable. The mover stands on ground.
+//          ONE-CELL LIP   below is enterable, below-below is not. It drops one.
+//          DEEP LIP       both are enterable. The ground has fallen away.
+//
+//      The walk runs over rests and one-cell lips and STOPS DEAD at the first
+//      deep lip, taking it as the target. So the target is always either ground
+//      the mover comes to rest on, or the single cell at which the ground it was
+//      running along ends. A mover therefore never leaves supported ground except
+//      by stepping onto the edge of the drop that ends it -- which is water
+//      pouring over a lip, not a cell teleporting into mid-air. The old rule
+//      asked "is there ANYWHERE along this row worth going" and then travelled as
+//      far as the clear run allowed, so the answer and the distance were two
+//      unrelated numbers, and a cell at the face of a body in an empty tank left
+//      as a detached droplet sixty-four cells downrange.
+//
+//      THE FLAT REST IS THE COMPLETE ANSWER TO "READS AS WET SAND". The rule this
+//      replaces recognised only drops, and on a floor NOTHING is a drop, so the
+//      scan came back empty every step and the only motion left was a one-cell
+//      squeeze: O(width) to spread a puddle. A liquid must be able to run the
+//      length of a floor in one step, and a supported cell being a destination
+//      worth having is exactly what lets it.
+//
+//      TRAVEL IS STILL QUANTISED to the rungs 1, 2, 4 ... GR_HOP_JUMP, and
+//      pc_fit does that quantising INSIDE the walk, clamped to the contiguous
+//      void run the target was found in. That clamp is a conservation guard, not
+//      a refinement: rounding a travel down was only ever safe because everything
+//      between mover and target was vacuum, and under L12 a naively rounded
+//      travel could land INSIDE the body -- a move into an occupied cell, i.e.
+//      the lateral chain, i.e. duplicated mass. Every distance this scan returns
+//      names a cell the scan itself read as void.
+//
+//  L12 THE SLIDING LAYER -- WHICH CELLS MAY CROSS THEIR OWN KIND, AND WHY THAT
+//      IS BOTH SOUND AND AFFORDABLE. A hop path may now include a run of the
+//      mover's OWN material id, but only for a mover that is in one of the two
+//      skins a real liquid actually flows in:
+//
+//          FREE SURFACE   nothing along -gravity (the cell above is void), or
+//          CONTACT LAYER  resting on ground that is not its own kind: the cell
+//                         along +gravity is not enterable and has a different id.
+//
+//      SOUND, because nothing in L8-L11 or L1-L7 mentions what a path is made
+//      of except L9, and L9 only needs the path to exclude matter the mover could
+//      not legally be inside. Own-material is the one class that trivially
+//      satisfies that: STONE is never the mover's own id (a hopper always has a
+//      non-empty ladder), a foreign liquid ends the walk, and the LANDING cell is
+//      still VOID and still FREE-only. The mover leaves a one-step hole behind it
+//      inside its own body; that hole is filled by the ordinary straight-down
+//      rung on the next step, and conservation never depended on it being filled
+//      at all.
+//
+//      AFFORDABLE, because both skins are O(PERIMETER) and never O(AREA). The
+//      pressure-locked interior -- which is most cells in every dense scene -- is
+//      excluded by two register compares before any walking happens, so the 92%
+//      packed `soup` pays the walk on a one-cell-thick subset. That is the whole
+//      reason the gate exists; without it, every cell of a large pool would walk
+//      sixty-four of its own neighbours twice per step.
+//
+//      WHAT IT BUYS. The flat plateau limit at the top of this section is
+//      dissolved: the top row of the tank's block no longer has to hand its cells
+//      one at a time to the single void at its end, because each of its cells can
+//      reach a DIFFERENT void beyond that end. And the bottom row of the block --
+//      the contact layer, standing on stone -- surges the length of the floor
+//      instead of squeezing one cell, which undermines the column so the straight
+//      rung and the chain can bring it down. Measured on --scene tank --size 256,
+//      top_max (the height of the standing wall, 148 at the start):
+//
+//          step        40    120    400    800   1600   fixed point
+//          before     153    151    139    119     79      2481
+//          after      148    136     99     70     51      1232
+//
+//      The `before` column is a WALL with a skin running off it. The `after`
+//      column is a wedge whose top surface descends.
+//
 //  ---------------------------------------------------------------------------
-//  THE LATERAL RUN, AND WHY A HEAP NOW STOPS AT AN ANGLE THAT IS NOT 45
+//  WHY A HEAP STOPS AT AN ANGLE THAT IS NOT 45
 //  ---------------------------------------------------------------------------
 //  A probability can only change the RATE at which a transition fires. It can
 //  never change the SET OF STATES IN WHICH NO TRANSITION IS LEGAL, and that set
-//  is what a settled pile IS. So the repose angle is decided here, in the rung
-//  test, and nowhere in Materials.h. Two rules decide it.
+//  is what a settled pile IS. So the repose angle is decided here, in the scan,
+//  and nowhere in Materials.h. Three rules decide it.
 //
-//  RULE 1 -- A LATERAL MOVE MUST BE PRODUCTIVE. Write h_x for the height of the
-//  matter column at x. A mover at (x, y) may take a lateral rung to (x+k, y)
-//  only if one of these holds:
+//  RULE 1 -- A REST NEEDS PRESSURE, A LIP DOES NOT. Write h_x for the height of
+//  the matter column at x. A mover at (x, y) may take a landing spot at (x+k, y):
 //
-//      DOWNHILL   the cell BELOW the target (along the mover's own gravity) is
-//                 enterable -- the mover can carry on falling when it lands.
-//      LOADED     the cell ABOVE the mover (along its own gravity) is not void
-//                 -- something is resting on it and it is being squeezed out.
+//      LIP     the cell below the target is enterable, so the target column's top
+//              is at y+2 or lower: h_{x+k} <= h_x - 2. Unconditionally productive.
+//      REST    the cell below the target is occupied, so h_{x+k} = h_x - 1 if the
+//              mover is at the top of its own column. That is a pure HEIGHT
+//              TRADE and is refused -- doing it anyway is the permanent surface
+//              shimmer of FINDINGS defect 3. It is allowed only when the mover is
+//              LOADED (something rests on it along its own gravity), because then
+//              h_x is at least one greater and h_{x+k} <= h_x - 2 again.
 //
-//  Both are exactly the condition "this move strictly reduces sum of h^2".
-//  Assuming settled columns are contiguous, target (x+k, y) void gives
-//  h_{x+k} < y and the mover occupying (x, y) gives h_x >= y, so the move
-//  always runs from a taller column to a shorter one; sum h^2 falls strictly
-//  iff h_{x+k} <= h_x - 2. DOWNHILL says h_{x+k} <= y - 2 <= h_x - 2. LOADED
-//  says y < h_x, and with h_{x+k} < y that is h_{x+k} <= h_x - 2 again. The
-//  move that is excluded -- unloaded mover, occupied cell below the target --
-//  is exactly h_{x+k} = h_x - 1: the two columns TRADE HEIGHTS and the surface
-//  profile is unchanged. That is a no-op, and doing it forever is the
-//  permanent surface shimmer of FINDINGS defect 3.
+//  Both admitted cases are exactly "this move strictly reduces sum of h^2". So
+//  sum over liquid cells of h^2 is a MONOVARIANT: a non-negative integer that no
+//  legal move can raise and every landing move lowers. Free fall lowers sum h.
+//  Neither can run forever, and when neither is legal the world is at a fixed
+//  point. THAT is why settled water stops moving instead of churning: not a
+//  damping term, an exclusion. --scene tank reaches a byte-identical fixed point
+//  at step 1232 and never moves again.
 //
-//  So sum over liquid cells of h^2 is a MONOVARIANT: a non-negative integer
-//  that no legal lateral can raise and every legal lateral lowers. Free fall
-//  lowers sum h. Neither can run forever, and when neither is legal the world
-//  is at a fixed point. THAT is why settled water now stops moving instead of
-//  churning: not a damping term, an exclusion.
+//  ONE MOVE IS NOT COVERED BY sum h^2 AND NEEDS ITS OWN ARGUMENT: travelling
+//  TOWARD a lip that is further away than the rung ladder can reach, and landing
+//  short of it on a rest. sum h^2 is then unchanged rather than lowered. It still
+//  cannot churn, because the travel is at least half the remaining distance
+//  whenever the lip is within GR_HOP_JUMP and a fixed GR_HOP_JUMP otherwise, so
+//  the distance to the chosen lip STRICTLY decreases every time; and RULE 3
+//  always picks a side that has a lip when one exists. The monovariant is
+//  therefore lexicographic: (sum h^2, distance to the nearest reachable lip).
 //
-//  RULE 2 -- THE LOOK SETS THE ANGLE, THE JUMP SETS THE SPEED, AND THEY ARE
-//  DIFFERENT NUMBERS. The scan walks out to `look` cells and asks ONE question:
-//  is there anywhere along this row I could carry on falling from? If yes the
-//  cell moves, at most `jump` cells, in that direction. If no it does not move
-//  at all.
+//  RULE 2 -- THE DISPERSION DISTANCE SETS THE ANGLE, THE TRAVEL CAP SETS THE
+//  SPEED, AND THEY ARE DIFFERENT NUMBERS. The walk runs out to `disp` cells and
+//  the mover travels at most GR_HOP_JUMP. With reach D the terminal condition on
+//  a slope descending to the right is: no column within D columns of a walkable
+//  run may be 2 or more below. The steepest slope that survives is one cell down
+//  per D across, so the settled angle is arctan(1/D) and nothing else:
 //
-//  With look L the terminal condition on a slope descending to the right is:
-//  h_{x+1} >= h_x - 1, and no column within L columns of a clear same-row path
-//  may be 2 or more below. The steepest slope that survives is one cell down
-//  per L across, so the settled angle is arctan(1/L) and nothing else:
-//
-//      L = 1     45.00 deg   the machined pyramid -- what the old ladder gave
-//      L = 2     26.57 deg   SAND
-//      L = 256    0.22 deg   WATER -- dead level across any basin narrower
-//                            than L, which is the whole of criterion 5
+//      D = 1      45.00 deg   the machined pyramid -- what the old ladder gave
+//      D = 2      26.57 deg   SAND    (measured 26.10 at 256, 28.37 at 512)
+//      D = 256     0.22 deg   WATER -- dead level across any basin narrower
+//                             than D, which is the whole of criterion 5
 //
 //  It is not fitted and it is not tunable: to move the repose angle you change
-//  the LOOK, which is a ladder column (GR_RUNG_HOP), not a probability. toppleP
-//  and lateralP still set the RATE at which a pile relaxes onto that angle --
-//  the pour, the avalanche -- which is the honest thing PRINCIPLES 6 can
-//  actually deliver.
+//  the DISPERSION CLASS, which is a ladder column, not a probability. toppleP and
+//  lateralP still set the RATE at which a pile relaxes onto that angle.
 //
-//  THE SPLIT IS NOT A REFINEMENT, IT IS THE FIX. Look and jump were one number
-//  in the first cut of this and the tank froze, dead still and quiesced, at
-//  spread = 16 on a 256-wide basin: a ramp of exactly one cell per `reach`
-//  columns, which is precisely what arctan(1/R) predicts. A surface only
-//  flattens as far as it can SEE. But a look of 256 cannot be paid on the
-//  commit side, where every void cell in the world runs the winner scan -- so
-//  the two numbers came apart:
+//  The two numbers have to be separate because a reach long enough to flatten a
+//  basin (256) is far too long to pay on the COMMIT side, where every void cell
+//  in the world runs the winner scan. Reach is paid in propose, by cells that
+//  have a walkable run along their own row; travel is paid in commit, by every
+//  void cell, as six intent bytes a side.
 //
-//      LOOK  is paid in propose, by SURFACE cells only, and the walk stops at
-//            the first occupied cell. A settled pool pays one or two loads per
-//            surface cell; only a genuinely long free surface pays more, and
-//            the walk stops as soon as it has both an answer and a full jump.
-//      JUMP  is paid in commit, by every void cell, as `jump` contiguous intent
-//            bytes. It is the number that has to stay small, and it only ever
-//            buys SPEED: basin levelling is O(n^2 / jump).
+//  RULE 3 -- PRODUCTIVE BEATS SQUEEZED, THEN FARTHER, THEN MOMENTUM. A side that
+//  lowers the mover is preferred to one that merely relieves pressure; between
+//  two of a kind the LONGER run wins, because dispersal distance is the entire
+//  point of the column and a liquid that always takes the short move is the wet
+//  sand this replaced. FLOW is one bit of persistent momentum, re-tagged on every
+//  move with a horizontal component; without it an unbiased per-step coin makes a
+//  liquid DIFFUSE instead of FLOW, and a symmetric free-standing sheet walks
+//  straight back into the body it came from.
 //
-//  A move toward a drop that is further away than `jump` lands somewhere that
-//  is not itself productive. That is deliberate -- it is a liquid flowing along
-//  a channel toward a fall -- and it costs the strict monovariant: sum h^2 is
-//  unchanged by such a move rather than lowered. It cannot churn, because each
-//  one strictly closes the gap to a drop that is at most L away, so at most
-//  L/jump of them can separate two moves that DO lower sum h^2, and sum h^2 is
-//  a non-negative integer. FLOW carries the direction across steps so a cell
-//  with a drop on both sides commits to one of them instead of dithering.
+//  ---------------------------------------------------------------------------
+//  WHAT THIS COSTS, MEASURED
+//  ---------------------------------------------------------------------------
+//  --bench --size 2048 --steps 200 --batch 8, alternated against a build of the
+//  same tree with commit 49e8f44's kernel so machine drift cancels, min of four:
+//
+//      scene     49e8f44    this      delta
+//      default   1.4932 ms  1.4471 ms  -3%    691 steps/s
+//      soup      4.0859 ms  4.4037 ms  +8%    227 steps/s
+//
+//  The soup cost is L12 and is two things: the commit-side class-5 prune had to
+//  weaken from "the neighbour is VOID" to "the neighbour is not STATIC", because
+//  a slider's path is matter; and contact-layer cells now walk their own material.
+//  PRD criterion 11 asks for 60 steps/s at 2048^2 and the worst scene in the
+//  repository delivers 227. `default` is slightly FASTER because the scan now
+//  stops at the first deep lip instead of running the old 256-cell look.
 //
 //  ---------------------------------------------------------------------------
 //  THINGS A FUTURE EDIT MUST NOT BREAK
@@ -250,43 +353,35 @@
 //  * commit must write every interior cell: this scheme is always ping-pong.
 //  * Filter before rank in pc_winner (L1).
 //  * The VOID must never carry a non-NONE intent byte (see propose's one early
-//    return) or swapOK is cleared at every vacuum cell -- AND L8's uniqueness
-//    proof reads exactly that sentence. A void cell that carried a hop code
-//    would put two candidates on one side of a destination.
+//    return) or swapOK is cleared at every vacuum cell.
 //  * pc_age is called at exactly the four transporting writes and no others (L7).
-//  * A hop must stay FREE-only and VOID-path-only (L9, L10). The moment a hop
-//    is allowed to enter an occupied cell it becomes the lateral chain, and the
-//    lateral chain duplicates mass.
-//  * gr_hop_code's distance encoding is what makes L8 a one-line argument. If a
+//  * A HOP MUST STAY FREE-ONLY AND LAND ONLY ON VOID (L10). The moment a hop is
+//    allowed to enter an occupied cell it becomes the lateral chain, and the
+//    lateral chain duplicates mass. Note the shape of the L12 change: it widened
+//    what a hop may CROSS and touched nothing about what it may LAND ON.
+//  * pc_fit's `lo` argument is a CONSERVATION GUARD. Every travel must be a rung
+//    lying inside the contiguous void run its target was seen in. Round a travel
+//    down without that clamp and, with L12's matter paths, it lands inside the
+//    body: that is a move into an occupied cell, i.e. duplicated mass.
+//  * pc_disperse's path test is `mt != myId -> break`. Widening it to "any
+//    displaceable material" would let a hop cross a FOREIGN liquid, which is a
+//    swap disguised as a free move and breaks both L9 and the density order.
+//  * pc_hop_slot must keep a FIXED rung order and return the FIRST match (L8).
+//    Two candidates per side are now possible; a scan that returned "some" match
+//    rather than a deterministically ordered one would break L1.
+//  * gr_hop_code's distance encoding is what keeps rungs unconfusable. If a
 //    future edit ever collapses the codes so several distances share one, the
 //    winner scan must go back to verifying the path, which is a dependent walk.
 //  * THE HALO'S INTENT BYTES ARE NEVER WRITTEN and both the class-4 slots and
-//    the class-5 hop scan read them (up to `jump` cells for the hop, one cell
-//    for the laterals). They must read as GR_I_NONE == 0. That holds because
+//    the class-5 hop scan read them (up to GR_HOP_JUMP cells for the hop, one
+//    cell for the laterals). They must read as GR_I_NONE == 0. That holds because
 //    the buffer is a fresh shared allocation -- the OS hands out zeroed pages --
 //    and propose only ever dispatches over the interior. This was already
 //    load-bearing at distance 1; the hop only widens the window.
-//
-//  ---------------------------------------------------------------------------
-//  WHAT THIS COSTS, MEASURED
-//  ---------------------------------------------------------------------------
-//  --bench --size 2048 --steps 200 --batch 8, against the same tree with the
-//  whole lateral run reverted to the old one-cell VOID-only rung, runs
-//  alternated so machine drift cancels, min of four:
-//
-//      scene     before     after     delta
-//      default   1.04 ms    1.48 ms   +43%    674 steps/s
-//      soup      3.25 ms    4.08 ms   +26%    245 steps/s
-//
-//  Split by pass on `default`: propose 0.43 -> 0.43 ms (+2%), commit 0.77 ->
-//  1.06 ms (+38%). It is entirely the commit pass,
-//  and inside it, it is the class-5 gather over void cells -- which is most of
-//  a `default` world. The two prunes in pc_winner and the power-of-two
-//  quantisation already took that from +64%; what is left is the price of the
-//  mechanism. PRD criterion 11 asks for 60 steps/s at 2048^2 and the worst
-//  scene in the repository delivers 245, so this was the right side of the
-//  trade to be on -- but it IS the largest single cost anyone has added to this
-//  kernel, and the next person to need headroom should look here first.
+//  * The class-5 prune in pc_winner may only ever exclude a side that CANNOT
+//    hold a hopper. It is now "the immediate neighbour is void or has a ladder",
+//    because a slider's path is matter and only STATIC matter is impossible on
+//    a path. Tightening it back to "void" silently deletes L12's moves.
 //
 //  ---------------------------------------------------------------------------
 //  KNOWN CRUDENESS, AND ONE THING THAT IS NOT FIXABLE HERE
@@ -295,25 +390,35 @@
 //    L3 depends on the chained code being scanned FIRST and being UNIQUE at its
 //    destination, which is true only of direction 0. Laterals live in classes 4
 //    and 5, are scanned last, and can lose -- so a lateral "provably vacating"
-//    claim would sometimes be false, and MASS WOULD BE DUPLICATED. The hop
-//    (L8-L10) is not that: it enters and crosses VOID, so it claims only that
-//    nobody ARRIVES, never that somebody LEAVES.
-//  * A hop crosses cells that another mover may be entering the same step, so
-//    at a high frame rate a fast liquid front can read as "passing through" a
-//    single stray grain. It is one cell wide and one step long and it conserves
-//    exactly; nobody has yet seen it on screen.
-//  * The JUMP is u.chainDepth, so --chain-depth is now two knobs in one coat:
-//    the downward chain scan AND the lateral jump. They want the same bound
-//    (both are limited by the halo) but they are not the same idea.
-//  * The LOOK is a compile-time 256 (GR_HOP_LOOK) and it is the only number in
-//    this kernel that is sized against a SCENE rather than derived. A basin
-//    wider than 256 columns settles into a ramp of one cell per 256, which is
-//    invisible but is not zero. The honest fix if that ever matters is to make
-//    the look a uniform the host sets from --size, not to raise the constant.
-//  * The look scan is clamped to the INTERIOR, not to the halo, because 256 is
-//    far wider than any sane halo. That clamp is what keeps it in bounds; it is
-//    also exactly what running into the STONE halo would have done, so it costs
-//    no behaviour and it keeps --halo invariance.
+//    claim would sometimes be false, and MASS WOULD BE DUPLICATED. Neither the
+//    hop nor L12's sliding layer is that: both enter VOID, so they claim only
+//    that nobody ARRIVES, never that somebody LEAVES.
+//  * THE PRESSURE-LOCKED INTERIOR IS STILL LOCKED. L12 unlocks two one-cell-thick
+//    skins because those are the two that are affordable; a cell buried inside a
+//    body still has no legal move. That is why the tank's peak descends over
+//    hundreds of steps rather than tens: real hydrostatics would move interior
+//    cells too. Doing it would mean every cell of a large pool walking up to 64
+//    of its own neighbours twice per step, which was measured to be the wrong
+//    trade; if somebody ever needs it, the honest shape is a separate coarse
+//    pressure field, not a longer walk in this kernel.
+//  * A SLIDER LEAVES A ONE-STEP HOLE inside its own body, which the straight rung
+//    fills on the next step. At 120 sub-steps/s it is a single frame and nobody
+//    has reported seeing it; at low frame rates a dam break will look slightly
+//    aerated while it is collapsing (measured peak: about 20% voids inside the
+//    tank's body around step 100, down to under 5% by step 800).
+//  * A hop crosses cells that another mover may be entering the same step, so at
+//    a high frame rate a fast liquid front can read as "passing through" a single
+//    stray grain. It is one cell wide and one step long and it conserves exactly.
+//  * GR_HOP_JUMP is a compile-time 64 and the dispersion reach is a compile-time
+//    ladder topping out at 256 (GranularCommon.h). The reach is the only number
+//    in this kernel sized against a SCENE rather than derived: a basin wider than
+//    256 columns settles into a ramp of one cell per 256. The honest fix if that
+//    ever matters is to make the reach a uniform the host sets from --size.
+//  * The walk is clamped to the INTERIOR, not to the halo, because 256 is far
+//    wider than any sane halo. That clamp is what keeps it in bounds; it is also
+//    exactly what running into the STONE halo would have done, so it costs no
+//    behaviour and it keeps --halo invariance (verified: bit-identical mathash
+//    and bytehash at --halo 16 / 24 / 32 / 64).
 //  * The chainDepth seam (FINDINGS defect 6) and corner fraying (defect 7) are
 //    untouched.
 //
@@ -457,68 +562,141 @@ inline bool pc_can_fall_chain(device const uchar4 *src,
     return false;                          // depth exhausted -> refuse
 }
 
-/// The lateral rung, scanned outward on ONE side. Returns the distance to move
-/// (0 = do not move) and whether that target is a swap rather than a void.
+/// The rung a landing spot at distance `k` is actually TRAVELLED at: the
+/// largest ladder rung (1, 2, 4, ... GR_HOP_JUMP) that is <= k and >= `lo`,
+/// where `lo` is the first cell of the contiguous VOID run the spot sits in.
+/// 0 means no rung lands inside that run at or before k.
 ///
-/// LOOK AND JUMP ARE DIFFERENT NUMBERS AND THIS IS THE FUNCTION WHERE THAT
-/// MATTERS. The scan walks out to `look` cells to answer ONE yes/no question --
-/// "is there anywhere along this row worth going?" -- and then moves the cell
-/// at most `jump`. The answer sets the SETTLED ANGLE and the distance sets the
-/// SPEED, and they have to be decoupled because a look long enough to flatten
-/// a basin (256) is far too long to pay on the commit side (see L8 and the
-/// LATERAL RUN section of the header).
+/// THE `lo` BOUND IS A CONSERVATION GUARD, NOT A REFINEMENT. Rounding a travel
+/// down is only safe while everything between the mover and the target is void,
+/// which was automatic when a hop path had to be vacuum. The sliding layer (L12)
+/// lets the walk cross the mover's own material, so a naively rounded travel can
+/// land INSIDE the body -- a move into an occupied cell, which is exactly the
+/// lateral chain that duplicates mass. Clamping the rung to the run the target
+/// was seen in makes the landing cell one this scan personally read as void.
+inline uint pc_fit(uint k, uint lo) {
+    const uint hi = min(k, (uint)GR_HOP_JUMP);
+    if (hi < lo || lo == 0u) return 0u;
+    const uint v = gr_hop_round(hi);        // largest rung <= hi
+    return (v >= lo) ? v : 0u;
+}
+
+/// THE DISPERSION SCAN, walked outward on ONE side from distance 2. Returns the
+/// TRAVEL DISTANCE (0 = do not move on this side) and, in `isDrop`, whether the
+/// scan found a DROP within reach.
+///
+/// TWO KINDS OF LANDING SPOT, AND THE SECOND ONE IS THE WHOLE FIX (L11). Every
+/// cell the scan walks over is VOID; what distinguishes them is the cell BELOW:
+///
+///     DROP   the cell below the target is ENTERABLE -- the mover can carry on
+///            falling once it lands there. This is a lip, a hole, a step down.
+///     REST   the cell below the target is NOT enterable -- the mover comes to
+///            a stop there, standing on ground. This is a floor, a ledge, the
+///            surface of a pool one cell lower than the mover's own.
+///
+/// The rule this replaced knew only about DROPS. That is why water crawled: on
+/// a flat floor NOTHING is a drop, so the scan came back empty every step and
+/// the only motion left was the one-cell LOADED squeeze -- O(width) to spread,
+/// which is exactly the corpus's "reads as wet sand". A liquid on a floor must
+/// run the length of the floor in one step, and it can only do that if a
+/// SUPPORTED cell counts as somewhere worth going.
+///
+/// NEAREST DROP, FARTHEST REST. Those are not two policies, they are the same
+/// one: GO AS FAR AS YOU CAN WHILE STAYING ON THE GROUND, AND STOP THE MOMENT
+/// THE GROUND FALLS AWAY. A mover therefore never leaves the ground it is
+/// standing on except by stepping onto the one cell where that ground ends --
+/// so it can never be launched into mid-air, which is what threw detached
+/// droplets sixty-four cells across an empty tank (L11).
+///
+/// DISTANCE 1 IS THE CALLER'S JOB and is not scanned here. The five distance-1
+/// neighbours are already in the caller's registers (re-loading them measured
+/// 2.1x on this pass), distance 1 is the only distance that may SWAP rather than
+/// enter a void, and a distance-1 DROP is a DIAGONAL rather than a lateral. The
+/// caller enters this function only when distance 1 is VOID and is not a drop,
+/// which is exactly the precondition the k >= 2 path needs: every cell this loop
+/// walks over is VOID, so the travel it authorises crosses vacuum only (L9,L10).
+/// `best` carries the distance-1 verdict in (1 = it was a REST, 0 = nothing).
+///
+/// THE SEARCH RUNS TO `disp`; THE TRAVEL IS CAPPED AT GR_HOP_JUMP. They are
+/// different numbers because they buy different things: the search reach sets
+/// the SETTLED ANGLE (RULE 2) and is paid, in propose, only by cells that have a
+/// clear run along their own row; the travel cap sets the commit-side winner
+/// scan at six slots a side (L8) and only buys SPEED. A LOADED mover stops
+/// scanning once it holds a full-cap REST, because a drop found beyond that
+/// point would round to the same travel anyway.
 ///
 /// `dx` is +1 or -1. `vs` is the mover's own gravity step in cells (already
-/// signed by `rises`), so "below the target" and "above the mover" are written
-/// once and mean the right thing for a gas.
+/// signed by `rises`), so "the cell below the target" is written once and means
+/// the right thing for a gas.
 ///
-/// IN BOUNDS BY THE CALLER'S CLAMP, not by the halo: `look` may exceed the halo
+/// IN BOUNDS BY THE CALLER'S CLAMP, not by the halo: `disp` may exceed the halo
 /// thickness, so the caller clamps it to the INTERIOR distance. That clamp is
 /// exactly equivalent to letting the scan run into the halo and breaking on the
 /// STONE there, and unlike the halo it cannot vary with --halo.
-inline uint pc_lateral_run(device const uchar4 *src,
-                           int ii, int dx, int vs,
-                           uint den, bool rises,
-                           uint look, uint jump, bool loaded,
-                           thread bool &swapOut)
+inline uint pc_disperse(device const uchar4 *src,
+                        int ii, int dx, int vs,
+                        uint den, bool rises, uint disp, uint myId,
+                        bool loaded, bool slider, bool crossed,
+                        uint best, bool bestProd, thread bool &prodOut)
 {
-    uint run = 0u;               // length of the clear run, in cells
-    bool swap1 = false;          // is the distance-1 target a swap?
-    bool worth = loaded;         // LOADED settles the question before we start
+    uint bestAny = best;        // best TRAVEL so far -- already a legal rung
+    bool anyProd = bestProd;    // ...and whether its target is productive
+    // `runStart` is the distance at which the current contiguous VOID run
+    // begins, or 0 while the walk is inside matter. Every travel this function
+    // returns is a rung lying INSIDE that run, so the cell it lands on was seen
+    // to be void with its own eyes. That is the whole bounds argument.
+    uint runStart = crossed ? 0u : 1u;
 
-    for (uint k = 1u; k <= look; ++k) {
+    for (uint k = 2u; k <= disp; ++k) {
         const uint ti = (uint)(ii + dx * (int)k);
         const uint mt = gr_mat(src[ti]);
 
-        bool freeT = false;
-        if (k == 1u) {
-            // Distance 1 is an ordinary rung and MAY SWAP (L5b).
-            if (!pc_can_enter(den, rises, mt, freeT)) break;
-        } else {
-            // Every cell past the first must be VOID, both as a path cell and
-            // as a target: a hop is FREE-only and crosses vacuum only (L9/L10).
-            if (!gr_is_void(mt)) break;
-            freeT = true;
+        if (!gr_is_void(mt)) {
+            // THE SLIDING LAYER (L12). A run of the mover's OWN material is a
+            // PATH, not a wall -- but only for a slider, and only as far as the
+            // travel cap can reach. Anything that is not the mover's own kind
+            // ends the walk, which is what keeps STONE opaque and containment
+            // (L9) intact.
+            if (!slider || mt != myId || k >= (uint)GR_HOP_JUMP) break;
+            runStart = 0u;                  // a new void run starts after this
+            continue;                       // matter is never a landing spot
+        }
+        if (runStart == 0u) runStart = k;
+
+        // The rung this k would actually be travelled at. 0 means "no rung of
+        // the ladder lands inside this void run at or before k", i.e. the spot
+        // exists but is unreachable in one step.
+        const uint t = pc_fit(k, runStart);
+
+        // Does landing here LOWER the mover? That is the whole of RULE 1's
+        // productivity test, and it is one load.
+        const bool prodHere = pc_passable(den, rises,
+                                          gr_mat(src[(uint)((int)ti + vs)]));
+
+        if (prodHere && pc_passable(den, rises,
+                                    gr_mat(src[(uint)((int)ti + 2 * vs)]))) {
+            // DEEP LIP -- the ground has fallen away by TWO or more. The walk
+            // ENDS here: a mover never steps over a lip to reach something
+            // beyond it, which is the clause that makes a detached droplet
+            // impossible (L11).
+            if (t != 0u) { prodOut = true; return t; }
+            prodOut = anyProd;
+            return bestAny;
         }
 
-        run   = k;
-        swap1 = !freeT;
-
-        // WORTH IT? -- somewhere along this row the mover could carry on
-        // falling. Anything else is the height-trading no-op that never
-        // terminates. See RULE 1 in the header.
-        worth = worth
-             || pc_passable(den, rises, gr_mat(src[(uint)((int)ti + vs)]));
-
-        if (!freeT) break;              // an occupant is a target, not a path
-        if (worth && k >= jump) break;  // nothing left to learn: stop looking
+        // ONE-CELL LIP (prodHere) or FLAT REST (!prodHere). Either is a landing
+        // spot and the walk runs on over both. FARTHEST WINS, and at equal
+        // travel a lip beats a rest because it needs no pressure. The flat rest
+        // is the case the old rule had no name for, and the whole reason water
+        // crawled: on a floor EVERY cell is one of these.
+        if (t != 0u && (t > bestAny || (t == bestAny && prodHere))) {
+            bestAny = t;
+            anyProd = prodHere;
+        }
+        if (k > (uint)GR_HOP_JUMP && (loaded || anyProd)) break;
     }
-
-    swapOut = swap1;
-    // FARTHEST FIRST, then rounded DOWN onto the quantised ladder. Farthest is
-    // free and is the whole levelling speed-up; the rounding is what keeps the
-    // commit-side winner scan at six slots a side instead of sixty-four.
-    return worth ? gr_hop_round(min(run, jump)) : 0u;
+    prodOut = anyProd;
+    return bestAny;
 }
 
 kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
@@ -603,75 +781,166 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
         } else if (okV) {
             out = gr_intent(dirV, (uint)GR_K_SWAP);        // sink / rise through
         } else {
-            // ---- rungs 1,2: the diagonals --------------------------------
-            // The lateral cell must ALSO be passable, or grains tunnel through
-            // a diagonal wall seam.
-            bool freeDL = false, freeDR = false;
-            bool okDL = ((ladder & (uint)GR_RUNG_VL) != 0u)
-                        && pc_can_enter(den, rises, mVL, freeDL)
-                        && pc_passable(den, rises, mL);
-            bool okDR = ((ladder & (uint)GR_RUNG_VR) != 0u)
-                        && pc_can_enter(den, rises, mVR, freeDR)
-                        && pc_passable(den, rises, mR);
+            // ===============================================================
+            //  THE DISPERSION SCAN -- ONE decision, not two.
+            // ===============================================================
+            //  It cannot go down. So it asks its row ONE question: HOW FAR CAN I
+            //  GO WHILE STAYING ON THE GROUND, AND WHERE DOES THAT GROUND END?
+            //  The answer is a side and a rung, and everything else follows:
+            //
+            //      distance 1, LIP  -> the DIAGONAL on that side. That test is
+            //                      EXACTLY the old okDL / okDR (target enterable
+            //                      AND the cell below it enterable), so nothing
+            //                      about the diagonal's legality has changed --
+            //                      but WHICH diagonal a cell takes is now decided
+            //                      by the scan rather than by a coin. See RULE 3.
+            //      distance 1, REST -> an ordinary lateral, and the only lateral
+            //                      that may SWAP (L5b). Needs pressure (RULE 1).
+            //      rung k >= 2  -> a lateral hop of exactly k cells. pc_fit has
+            //                      already quantised it and already proved the
+            //                      landing cell void (L11).
+            //      no answer    -> it does not move at all.
+            //
+            //  The three rungs are one mechanism because they are one question.
+            //  The old ladder asked the diagonals first and only reached the
+            //  lateral scan when BOTH diagonals were blocked, which meant a
+            //  liquid at the face of a body -- diagonal open into the void --
+            //  never ran the scan at all, and its whole dispersion column was
+            //  dead code exactly where a liquid needs it most.
+            const bool hasVL = (ladder & (uint)GR_RUNG_VL) != 0u;
+            const bool hasVR = (ladder & (uint)GR_RUNG_VR) != 0u;
+            const bool hasL  = (ladder & (uint)GR_RUNG_L)  != 0u;
+            const bool hasR  = (ladder & (uint)GR_RUNG_R)  != 0u;
 
-            // toppleP is the angle-of-repose knob, and regA is inside the hash,
-            // so two grains sitting side by side do not roll in lockstep. One
-            // roll gates both diagonals: a refused topple is a refusal to move
-            // sideways at all this step, not a biased choice of side.
-            if ((h & 0xFFu) >= gr_topple_p(id)) { okDL = false; okDR = false; }
+            // LOADED: something rests on this cell along its OWN gravity. For a
+            // gas that reads "something is under me", which is the same sentence
+            // with the sign applied once. It is the pressure term, and RULE 1
+            // is what it licenses: a loaded mover may take a REST, an unloaded
+            // one may not.
+            const bool loaded = !gr_is_void(gr_mat(src[(uint)(ii - vs)]));
 
-            if (okDL || okDR) {
-                bool goLeft = okDL;
-                if (okDL && okDR) goLeft = ((pc_hash_tie(u, gid) >> 12) & 1u) != 0u;
-                const uint dd = goLeft ? dirVL : dirVR;
-                const bool fr = goLeft ? freeDL : freeDR;
-                out = gr_intent(dd, fr ? (uint)GR_K_FREE : (uint)GR_K_SWAP);
-            } else {
-                // ---- rungs 3,4: the LATERAL RUN. ---------------------------
-                // Distance 1 may be a void (FREE) or a strictly-less-dense
-                // displaceable occupant (SWAP, L5b). Distances 2..jump are
-                // FREE-only and cross vacuum only (L8-L10). The move must be
-                // WORTH SOMETHING or it is the surface no-op that never
-                // terminates -- see RULE 1 and RULE 2 in the header; the
-                // settled slope is arctan(1/look) and it is decided right here,
-                // not in the table.
-                const bool hasL = (ladder & (uint)GR_RUNG_L) != 0u;
-                const bool hasR = (ladder & (uint)GR_RUNG_R) != 0u;
+            // THE SLIDING LAYER (L12). A cell in the middle of a body of its own
+            // material is pressure-locked: down is its own kind, both diagonals
+            // are, both laterals are, and equal density forbids every swap. It
+            // has no move AT ALL, which is why a body of liquid is rigid and only
+            // its skin can act. Two skins are not rigid, and they are the two a
+            // real liquid flows in:
+            //     the FREE SURFACE -- nothing along -gravity, and
+            //     the CONTACT LAYER -- resting on ground that is not its own kind.
+            // Only these may cross their own material on the way to a landing
+            // spot. That restriction is not a taste call, it is what makes the
+            // mechanism affordable: both sets are O(perimeter), never O(area), so
+            // the walk is paid by a one-cell-thick subset of the world.
+            const bool onGround = !pc_passable(den, rises, mV) && (mV != id);
+            const bool slider   = !loaded || onGround;
 
-                if (hasL || hasR) {
-                    // LOADED: something rests on this cell along its OWN
-                    // gravity. For a gas that reads "something is under me",
-                    // which is the same statement with the sign applied once.
-                    const bool loaded = !gr_is_void(gr_mat(src[(uint)(ii - vs)]));
-                    const uint jump   = gr_hop_jump(id);
-                    const uint look   = gr_hop_look(id);
+            // ---- distance 1, entirely from registers ----------------------
+            // The lateral cell must be ENTERABLE -- the corner-touch guard that
+            // stops matter tunnelling through a diagonal wall seam -- and then
+            // the cell below it decides which KIND of landing spot it is:
+            //     LIP   the cell below the target is enterable. At distance 1
+            //           that IS the diagonal rung, and it is productive without
+            //           pressure because the target column is two lower.
+            //     REST  otherwise. An ordinary distance-1 lateral, and a pure
+            //           height trade unless the mover is LOADED (RULE 1).
+            // `deep` additionally asks whether the ground at the lip is TWO or
+            // more below; only a deep lip ENDS the run (see pc_disperse).
+            bool fL1 = false, fR1 = false;
+            const bool tgtL = pc_can_enter(den, rises, mL, fL1);
+            const bool tgtR = pc_can_enter(den, rises, mR, fR1);
+            const bool lipL = tgtL && pc_passable(den, rises, mVL);
+            const bool lipR = tgtR && pc_passable(den, rises, mVR);
+            const bool deepL = lipL && pc_passable(den, rises,
+                                     gr_mat(src[(uint)(ii + 2 * vs - 1)]));
+            const bool deepR = lipR && pc_passable(den, rises,
+                                     gr_mat(src[(uint)(ii + 2 * vs + 1)]));
 
-                    // CLAMP THE LOOK TO THE INTERIOR, not to the halo. `look`
-                    // is 256 and the halo is 16, so this is a real bound and
-                    // not a formality -- but it is also HALO-INVARIANT, which
-                    // clamping to the padded edge would not be. It gives the
-                    // same answer as running into the STONE halo and breaking.
-                    const uint lookL = min(look, gid.x);
-                    const uint lookR = min(look, u.size - 1u - gid.x);
+            // ---- distances 2..disp ---------------------------------------
+            // Only reachable when distance 1 is VOID (fL1 / fR1) and is not
+            // itself a drop: the scan crosses vacuum only, and a drop ends it.
+            // A material with no lateral rung on a side is clamped to 1 there,
+            // so it keeps its diagonal and gains nothing.
+            //
+            // CLAMP THE SCAN TO THE INTERIOR, not to the halo. `disp` is up to
+            // 256 and the halo is 16, so this is a real bound and not a
+            // formality -- but it is also HALO-INVARIANT, which clamping to the
+            // padded edge would not be. It gives the same answer as running
+            // into the STONE halo and stopping.
+            const uint disp  = gr_disp(id);
+            const uint dispL = min(hasL ? disp : 1u, gid.x);
+            const uint dispR = min(hasR ? disp : 1u, u.size - 1u - gid.x);
 
-                    bool swL = false, swR = false;
-                    uint kL = hasL ? pc_lateral_run(src, ii, -1, vs, den, rises,
-                                                    lookL, jump, loaded, swL) : 0u;
-                    uint kR = hasR ? pc_lateral_run(src, ii, +1, vs, den, rises,
-                                                    lookR, jump, loaded, swR) : 0u;
+            // A slider may ALSO start the scan when distance 1 is its own
+            // material -- that is the whole point of L12 -- and it then enters
+            // the loop with `crossed` already true, so nothing it lands on can
+            // be rounded back inside the body.
+            const bool pathL = slider && (mL == id);
+            const bool pathR = slider && (mR == id);
 
-                    if (((h >> 16) & 0xFFu) >= gr_lateral_p(id)) { kL = 0u; kR = 0u; }
+            bool prodL = lipL, prodR = lipR;
+            uint kL, kR;
+            if      (deepL)        { kL = 1u; }
+            else if (fL1 || pathL) { kL = pc_disperse(src, ii, -1, vs, den, rises,
+                                                      dispL, id, loaded, slider, !fL1,
+                                                      fL1 ? 1u : 0u, lipL, prodL); }
+            else                   { kL = tgtL ? 1u : 0u; }   // a distance-1 SWAP
+            if      (deepR)        { kR = 1u; }
+            else if (fR1 || pathR) { kR = pc_disperse(src, ii, +1, vs, den, rises,
+                                                      dispR, id, loaded, slider, !fR1,
+                                                      fR1 ? 1u : 0u, lipR, prodR); }
+            else                   { kR = tgtR ? 1u : 0u; }
 
-                    if (kL != 0u || kR != 0u) {
-                        // FLOW is one bit of persistent momentum. Without it an
-                        // unbiased per-step coin makes liquids diffuse instead
-                        // of flow. It only decides SYMMETRIC cases now: on any
-                        // real slope exactly one side is productive.
-                        bool goRight = (kR != 0u);
-                        if (kL != 0u && kR != 0u) goRight = gr_flow(self);
+            // RULE 1 -- A REST NEEDS PRESSURE, A LIP DOES NOT. Landing on
+            // supported ground exactly level with the mover's own column is a
+            // pure HEIGHT TRADE unless something is pushing from above; doing it
+            // anyway is the permanent surface shimmer of FINDINGS defect 3.
+            // Landing at a lip is unconditionally productive because the target
+            // column is at least two lower. Filter here, BEFORE the side is
+            // chosen, or the choice can pick a side it is not allowed to take.
+            if (!loaded) {
+                if (!prodL) kL = 0u;
+                if (!prodR) kR = 0u;
+            }
 
-                        const uint k  = goRight ? kR : kL;
-                        const bool sw = goRight ? swR : swL;
+            if (kL != 0u || kR != 0u) {
+                // RULE 3 -- PRODUCTIVE BEATS SQUEEZED, THEN FARTHER, THEN
+                // MOMENTUM. A side that lowers the mover is preferred to one
+                // that merely relieves pressure. Between two of a kind the
+                // LONGER run wins, because dispersal distance is the whole point
+                // of the column and a liquid that always takes the short move is
+                // the wet sand this replaced. FLOW is one bit of persistent
+                // momentum, re-tagged on every move with a horizontal component;
+                // without it an unbiased per-step coin makes a liquid DIFFUSE
+                // instead of FLOW, and a symmetric free-standing sheet walks
+                // straight back into the body it came from.
+                bool goRight;
+                if (kL != 0u && kR != 0u) {
+                    if (prodL != prodR) goRight = prodR;
+                    else if (kL != kR)  goRight = (kR > kL);
+                    else                goRight = gr_flow(self);
+                } else {
+                    goRight = (kR != 0u);
+                }
+                const uint k   = goRight ? kR : kL;
+                const bool lip = goRight ? lipR : lipL;
+
+                if (k == 1u && lip && (goRight ? hasVR : hasVL)) {
+                    // toppleP is the RATE knob (PRINCIPLES 6): free fall along
+                    // the straight rung is deterministic, toppling is not. It
+                    // cannot move the settled angle -- that is the dispersion
+                    // column, and only the dispersion column.
+                    if ((h & 0xFFu) < gr_topple_p(id)) {
+                        bool frD = false;
+                        pc_can_enter(den, rises, goRight ? mVR : mVL, frD);
+                        out = gr_intent(goRight ? dirVR : dirVL,
+                                        frD ? (uint)GR_K_FREE : (uint)GR_K_SWAP);
+                    }
+                } else if (goRight ? hasR : hasL) {
+                    if (((h >> 16) & 0xFFu) < gr_lateral_p(id)) {
+                        // `k` IS ALREADY A LEGAL RUNG. pc_fit did the quantising
+                        // inside the scan, where the void run it must land in
+                        // was still known; there is nothing left to round here.
+                        const bool sw = (k == 1u) && !(goRight ? fR1 : fL1);
                         out = (k == 1u)
                             ? gr_intent(goRight ? 4u : 3u,
                                         sw ? (uint)GR_K_SWAP : (uint)GR_K_FREE)
@@ -828,16 +1097,23 @@ inline bool pc_slot_valid(device const uchar *intent,
     return false;   // GR_K_REACT is deliberately unmatched (L6)
 }
 
-/// The ONE cell on the given side that could have hopped into `di`, or 0 for
+/// The cell on the given side that wins `di` among the hop rungs, or 0 for
 /// none. `fromLeft` means the hopper sits to the LEFT of di and moved RIGHT.
 ///
-/// Single-valued by L8: the distance is part of the code, and a nearer
-/// candidate would have to be a void cell holding an intent byte.
+/// NEAREST RUNG WINS, and that is now a DECISION rather than a coincidence.
+/// While every hop path was VOID, L8 could prove at most one candidate existed
+/// per side. The sliding layer (L12) lets a hop path cross the mover's own
+/// material, and matter DOES propose, so two cells at two different rungs can
+/// both claim `di` -- with two DIFFERENT codes, because the distance is in the
+/// code. That does not weaken L1 one bit: this function scans the rungs in a
+/// FIXED ORDER, nearest first, and returns the first match. One winner, decided
+/// by a strict total order, computed identically by the destination thread and
+/// by every candidate's own thread. The losers simply do not move.
 ///
 /// NO EARLY BREAK, deliberately, and for the reason the contact probe gives:
-/// a break turns `jump` independent byte loads into a dependent chain. These
-/// are `jump` consecutive bytes of one intent row -- one or two cache lines --
-/// so issuing them all and folding the result is the cheap shape.
+/// a break turns the loads into a dependent chain. These are six bytes of one
+/// intent row -- one or two cache lines -- so issuing them all and folding the
+/// result is the cheap shape.
 ///
 /// 0 is a safe "none" sentinel: cell 0 is the top-left halo corner, which is
 /// STONE, is never dispatched over, and can never be anybody's source.
@@ -857,7 +1133,8 @@ inline uint pc_hop_slot(device const uchar *intent,
         const uint k  = 2u << r;
         const bool ok = (k <= maxK);
         const uint si = uint((int)di + dx * (int)(ok ? k : 0u));
-        found = (ok && (uint)intent[si] == gr_hop_code(k, fromLeft)) ? si : found;
+        const bool hit = ok && ((uint)intent[si] == gr_hop_code(k, fromLeft));
+        found = (found == 0u && hit) ? si : found;   // NEAREST rung wins
     }
     return found;
 }
@@ -915,10 +1192,14 @@ inline bool pc_winner(device const uchar4 *src,
     if (!dVoid) return false;
 
     // AN EXACT PRUNE, NOT A HEURISTIC. A hop of distance k >= 2 from the left
-    // has the cell at di-1 on its path, and every path cell was VOID when the
-    // hop was proposed. So a non-void immediate neighbour rules out that whole
-    // side with one load instead of six. This is what keeps a packed world
-    // (soup, the interior of any pool) off the scan entirely.
+    // has the cell at di-1 on its path, and every path cell was either VOID or
+    // the hopper's own material when the hop was proposed (L9, L12). A hopper is
+    // by construction a cell with a non-empty ladder -- the ladder block is the
+    // only place a hop is emitted -- so a path cell is never STATIC matter.
+    // A static immediate neighbour therefore rules out that whole side with one
+    // load instead of six, and that is what keeps the inside of every wall,
+    // vessel and floor off the scan. It is weaker than the void-only prune it
+    // replaces, and that is the price L12 charges.
     //
     // THE CLAMP IS A BOUNDS GUARANTEE, not an optimisation. GR_HOP_JUMP (64) is
     // far larger than any sane --halo, so the scan is clamped to the INTERIOR
@@ -927,9 +1208,9 @@ inline bool pc_winner(device const uchar4 *src,
     const uint maxL = min((uint)GR_HOP_JUMP, gidD.x);
     const uint maxR = min((uint)GR_HOP_JUMP, u.size - 1u - gidD.x);
 
-    const uint sL = gr_is_void(gr_mat(src[di - 1u]))
+    const uint sL = (gr_ladder(gr_mat(src[di - 1u])) != 0u || gr_is_void(gr_mat(src[di - 1u])))
                   ? pc_hop_slot(intent, di, true,  maxL) : 0u;   // hopper left
-    const uint sR = gr_is_void(gr_mat(src[di + 1u]))
+    const uint sR = (gr_ladder(gr_mat(src[di + 1u])) != 0u || gr_is_void(gr_mat(src[di + 1u])))
                   ? pc_hop_slot(intent, di, false, maxR) : 0u;   // hopper right
 
     // Mirror pair, ordered by ONE hash bit, exactly like classes 1, 3 and 4, so
