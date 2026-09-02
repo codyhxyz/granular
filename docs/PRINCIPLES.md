@@ -25,11 +25,29 @@ its target is zero. If adding a material adds a branch, the table is missing a c
 
 ### 3. One movement ladder
 
-There is exactly one movement rule: an ordered list of relative offsets, tried in order,
-first legal one wins. Powder = `[down, down-left, down-right]`. Liquid = powder plus
-lateral. Gas = liquid with the vertical sign flipped. Static = empty list.
+There is exactly one movement rule. A material contributes only DATA to it: which rungs
+it may use, how far it may see sideways, how far it may travel in a step, and which way
+its gravity points. Gas = liquid with the vertical sign flipped. Static = no rungs.
 
-**Operative:** never write a second movement rule. Extend the ladder.
+**Operative:** never write a second movement rule. Extend the ladder — and when the
+ladder needs a new capability, add it as a COLUMN every material has, not as a case.
+
+**Two corrections, because the shipped evaluator outgrew the original wording.**
+
+*The rungs are a permission set, not an order of attempt.* This used to say "an ordered
+list of relative offsets, tried in order, first legal one wins". Below the vertical rungs
+that is no longer how the decision is made: the evaluator runs a two-sided scan along the
+material's own row, classifies what it finds, and picks a side by an explicit priority
+(productive, then momentum, then distance, then flow). "First legal wins" would take the
+nearest legal move, which is precisely the one-cell-at-a-time behaviour that made water
+read as wet sand. The ladder bits say what a material *may* do; the scan decides what it
+*does*.
+
+*The worked example was wrong about the shipped table.* "Powder = `[down, down-left,
+down-right]`, liquid = powder plus lateral" describes a table we do not ship: SAND owns
+the lateral rungs. A powder without them settles at 45°, which the PRD rejects. Powder
+and liquid differ by the dispersion distance — 2 against 256 — not by which rungs they
+hold.
 
 ### 4. A material earns its place by its edges
 
@@ -50,15 +68,39 @@ rejected.
 blocked proposal — reactions are a table lookup on data already in registers. Direction is
 free and meaningful: acid falling into metal ≠ metal falling into acid.
 
-### 6. Probability is the only physics knob
+### 6. A probability sets a rate; only a structural constant moves a resting state
 
-Friction, angle of repose, viscosity, flammability, corrosion rate, growth rate — all the
+Friction, flammability, corrosion rate, growth rate, how fast a heap relaxes — all the
 same thing underneath: the chance `p` that a transition fires this step. One mechanism,
-not five subsystems.
+not five subsystems. But a probability can only change **how often** a legal transition
+fires. It can never change **the set of states in which no transition is legal**, and a
+settled shape *is* that set. So the resting angle of a heap, the flatness of a pool and
+the slope of a spill are not probabilities and cannot be made into them.
 
-**Operative:** a real angle of repose comes from making *only* the toppling transitions
-probabilistic while free-fall stays deterministic. That single `p` per material spans the
-whole range from 45° machined pyramid to a natural slope.
+**Operative:** ask which kind of thing a knob is before adding it. If the target is a
+**rate** ("how long until the fire is out"), it is a probability and it is fitted. If the
+target is a **shape** ("what slope does this come to rest at"), it is a structural
+constant in the movement rule — an integer, a distance, a rung — and no amount of tuning
+`p` will reach it.
+
+**This one was measured false and rewritten.** It used to read: *"a real angle of repose
+comes from making only the toppling transitions probabilistic while free-fall stays
+deterministic. That single `p` per material spans the whole range from 45° machined
+pyramid to a natural slope."* It does not. `toppleP` swept 8/16/32/64/128/255 on
+`--scene pile` gives 26.25 / 26.44 / 26.35 / 26.54 / 26.44 / 26.40 degrees — flat to
+within the noise of the fit. The angle is `arctan(1/D)` where `D` is the material's
+dispersion distance, an integer rank in the ladder byte, and the shipped engine moved
+from a 45° machined pyramid to a 26° sand pile by changing `D` from 1 to 2 while every
+probability stayed where it was. Confirmed independently and from the other end by oil,
+whose `D` of 16 predicts a terminal spread of `width/16` and delivers 15 cells in a
+244-wide basin.
+
+The mined corpus was *more careful than this distillation was*: the source heuristic is
+"Angle of Repose Is a Slide Probability **(OR A CRITICAL SLOPE)**", and §6 dropped the
+parenthetical — which was the branch the engine actually needed. Two agents rediscovered
+it independently and wrote it up in the LAVA and OIL rows before anyone corrected the
+principle. **When a principle and the corpus it was distilled from disagree, the corpus is
+evidence and the distillation is a summary.**
 
 ### 7. Every write has a source
 
@@ -105,8 +147,25 @@ When something must move faster than one cell per step — explosion, splash, ej
 not make the automaton go faster. Eject the cell into a small ballistic particle sim with
 real velocity, march it, and reinsert on collision.
 
-**Operative:** post-MVP, but the cell format must not foreclose it. The CA stays strictly
-one-cell-per-step and therefore stays conserving and deterministic.
+**Operative:** post-MVP, but the cell format must not foreclose it.
+
+**"Strictly one cell per step" was the original wording and it is false by a factor of
+64.** A liquid travels up to `travel` cells laterally in one step. What actually buys
+conservation and determinism is narrower and worth stating exactly, because the next
+person to extend the ladder needs the real invariant rather than a proxy for it:
+
+- a move lands on a cell that was **VOID at the start of the step**, or transposes with a
+  strictly displaceable occupant — never on a cell merely *claimed* to be vacating,
+  except in the one direction where vacating is provable;
+- every destination resolves its winner by a **strict total order over immutable inputs**,
+  so the mover's thread and the destination's thread reach the same answer with no
+  communication;
+- the result is a **bijection**, which is what makes conservation free.
+
+Distance was never the load-bearing property; it was a sufficient condition that happened
+to imply the real ones. The threshold in this principle is therefore not "one cell" but
+"can this still be expressed as a permutation decided by a pure function of the previous
+state". Ballistic motion cannot, which is why it leaves the automaton.
 
 ### 12. Every value is a rank, a ratio, or a fitted target
 

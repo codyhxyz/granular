@@ -13,9 +13,24 @@
 #    threadgroup   --tg 32x4 agrees with the default shape
 #    halo          --halo 32 and --halo 64 agree with --halo 16
 #
-#  plus the per-scene behavioural assertions (repose / level / leak / order),
-#  which are reported as NUMBERS, not pass-fail, because their targets are the
-#  tuner's to set.
+#  plus the per-scene BEHAVIOURAL assertions -- repose, levelling, viscosity,
+#  density order, and the reaction criteria -- which are now PASS/FAIL against
+#  recorded bands, not printed as numbers for a human to notice.
+#
+#  WHY THAT CHANGED, because the old note said the opposite and the old note
+#  was the bug. It read: "reported as NUMBERS, not pass-fail, because their
+#  targets are the tuner's to set." The consequence was that the tuning record
+#  in Materials.h ROTTED SILENTLY: a kernel change made lava mobile, AC7's
+#  terminal lava moved from 514 to 815 and its steam peak from ~450 to 184, and
+#  every `fitted:AC7` annotation in the file became false while this script
+#  printed the new numbers and exited 0. Three separate audits had to
+#  rediscover that by hand.
+#
+#  A harness that cannot fail is not a harness. The bands below are DELIBERATELY
+#  WIDE -- they are there to catch a mechanism breaking, not to freeze a tuning
+#  choice -- so a tuner still has room, and a tuner who genuinely moves a target
+#  updates the band here IN THE SAME COMMIT as the value in Materials.h. That
+#  edit is the sanction the old arrangement was missing.
 #
 #  usage:  ./scenes-regress.sh [binary] [size] [steps]
 #  exit:   0 = every invariant held, 1 = something regressed
@@ -27,7 +42,7 @@ BIN=${1:-./.build-scenes/release/granular}
 SIZE=${2:-256}
 STEPS=${3:-300}
 SEED=7
-SCENES="default mixed soup pile tank vessel layers lavawater oilfire garden"
+SCENES="default mixed soup pile tank tankoil vessel layers lavawater oilfire garden"
 
 if [ ! -x "$BIN" ]; then
     echo "scenes-regress: no binary at $BIN" >&2
@@ -71,35 +86,192 @@ for sc in $SCENES; do
 done
 
 echo
-echo "--- behaviour (numbers, not verdicts: the targets belong to the tuner) ---"
+echo "--- behaviour: PASS/FAIL against recorded bands (see the header) ---"
 
-# Long enough for each scene to reach the state its measurement is about.
-behave() {
-    "$BIN" --verify --scheme propose-commit --scene "$1" \
-           --size "$2" --steps "$3" --seed "$SEED" --verify-every "$4" 2>&1 \
-      | grep -E "^REPOSE|^LEVEL|^ORDER|^LEAK worst|^QUIESCE|^TRAJ material=(fire|plant|steam|stone)"
+# One assertion. `band NAME VALUE LO HI` -- inclusive, integers or decimals.
+band() {
+    b_name=$1; b_val=$2; b_lo=$3; b_hi=$4
+    if [ -z "$b_val" ]; then
+        printf '  %-34s MISSING (no number produced)\n' "$b_name" >&2
+        fail=1
+        return
+    fi
+    if awk "BEGIN{exit !($b_val >= $b_lo && $b_val <= $b_hi)}"; then
+        printf '  %-34s ok    %-10s [%s..%s]\n' "$b_name" "$b_val" "$b_lo" "$b_hi"
+    else
+        printf '  %-34s FAIL  %-10s [%s..%s]\n' "$b_name" "$b_val" "$b_lo" "$b_hi" >&2
+        fail=1
+    fi
 }
 
-echo "[pile   size 512  12000 steps]  angle of repose -- PRD criterion 4"
-behave pile 512 12000 1000
-echo
-echo "[tank   size 512  60000 steps]  levelling + shimmer -- PRD criterion 5"
-behave tank 512 60000 2000
-echo
-echo "[vessel size 256   2000 steps]  45-degree seal -- PRD criterion 10"
-behave vessel 256 2000 100
-echo
-echo "[layers size 256   6000 steps]  density order -- PRD criterion 6"
-behave layers 256 6000 500
-echo
-echo "[lavawater/oilfire/garden size 256 3000 steps] -- PRD criteria 7,8,9"
-for sc in lavawater oilfire garden; do
-    echo "  -- $sc"
-    behave "$sc" 256 3000 250 | sed 's/^/    /'
-done
+# Pull `key=value` out of a captured block.
+val() { echo "$1" | grep -oE "$2=[-0-9.]+" | head -1 | cut -d= -f2; }
+
+run() {
+    r_scene=$1; r_size=$2; r_steps=$3; r_every=$4
+    "$BIN" --verify --scheme propose-commit --scene "$r_scene" \
+           --size "$r_size" --steps "$r_steps" --seed "$SEED" \
+           --verify-every "$r_every" 2>&1
+}
+
+# ---- PRD criterion 4: angle of repose ------------------------------------
+# arctan(1/2) = 26.57 predicted. The band is wide because the fit is a straight
+# line through a staircase and the two sizes legitimately differ by 2.5 deg
+# (25.85 at 256, 28.32 at 512). It is here to catch the MECHANISM breaking:
+# 45 deg is the machined pyramid the lateral rung was added to kill, and 0 is a
+# pile that has flattened completely. Both are far outside.
+echo "[pile 512, 12000 steps]  PRD 4 -- angle of repose"
+o=$(run pile 512 12000 12000)
+band "pile repose mean_deg"      "$(val "$o" mean_deg)"  22.0 32.0
+band "pile repose left_deg"      "$(val "$o" left_deg)"  22.0 32.0
+band "pile repose right_deg"     "$(val "$o" right_deg)" 22.0 32.0
+
+# ---- PRD criterion 5: levelling and quiescence ---------------------------
+# spread 0 or 1 is dead level; `level=1` additionally requires every column wet.
+# The QUIESCE assertions are the anti-shimmer test and they are on BYTEHASH,
+# not mathash: a surface that has stopped moving matter but keeps rewriting its
+# flags bytes is the permanent shimmer of FINDINGS defect 3, and only the byte
+# fingerprint can see it. shimmer=0 and period=1 together mean "stopped", not
+# "cycling with a stable period".
+echo "[tank 512, 60000 steps]  PRD 5 -- levelling + shimmer"
+o=$(run tank 512 60000 2000)
+band "tank water spread"         "$(val "$o" spread)"    0 1
+band "tank level=1"              "$(val "$o" level)"     1 1
+b=$(echo "$o" | grep 'QUIESCE field=bytehash')
+band "tank bytehash quiesced"    "$(val "$b" quiesced)"  1 1
+band "tank bytehash shimmer"     "$(val "$b" shimmer)"   0 0
+
+echo "[tank 256, 3000 steps]   PRD 5 -- fixed point, and it is a BYTE one"
+o=$(run tank 256 3000 1)
+b=$(echo "$o" | grep 'QUIESCE field=bytehash')
+band "tank256 quiesced_at"       "$(val "$b" quiesced_at)" 1 2500
+band "tank256 spread"            "$(val "$o" spread)"      0 1
+
+# ---- Viscosity: oil must visibly lag water -------------------------------
+# The two runs are the SAME basin, volume and seed, and differ only in the
+# material. Water is dead level by step 1500; oil must still be visibly sloped
+# at 3000 (measured 49) and must NEVER reach level=1, because its dispersion
+# class fixes a terminal ramp of basin_width/16 = 15. Both halves are asserted:
+# if oil levels, the travel column has stopped doing anything, and if oil stops
+# moving entirely, it has stopped being a liquid.
+echo "[tankoil 256, 3000 steps] viscosity -- oil visibly lags water"
+o=$(run tankoil 256 3000 3000)
+band "tankoil spread @3000"      "$(val "$o" spread)"    20 90
+band "tankoil level=0"           "$(val "$o" level)"     0 0
+band "tankoil wet_cols"          "$(val "$o" wet_cols)"  244 244
+
+# ---- PRD criterion 10: the seal ------------------------------------------
+echo "[vessel 256, 2000 steps] PRD 10 -- 45-degree seal"
+o=$(run vessel 256 2000 100)
+band "vessel escaped"            "$(val "$o" escaped)"           0 0
+band "vessel sealed_throughout"  "$(val "$o" sealed_throughout)" 1 1
+
+# ---- PRD criterion 6: density order --------------------------------------
+echo "[layers 256, 6000 steps] PRD 6 -- density order"
+o=$(run layers 256 6000 500)
+band "layers ordered"            "$(val "$o" ordered)"   1 1
+
+# ---- PRD criterion 7: lava + water -> stone + steam ----------------------
+# THIS IS THE ONE THAT ROTTED. Bands are +-25% around the re-measured values
+# (terminal lava 815, steam peak 184), plus the two structural facts that must
+# hold whatever the tuning: the quench cycle CLOSES -- every steam cell comes
+# home, so water returns to exactly its starting count -- and the reaction
+# STOPS rather than fizzling on forever.
+echo "[lavawater 256, 12000 steps] PRD 7 -- quench, at the fitting protocol"
+o=$(run lavawater 256 12000 5)
+lv=$(echo "$o" | grep '^TRAJ material=lava')
+st=$(echo "$o" | grep '^TRAJ material=steam')
+wa=$(echo "$o" | grep '^TRAJ material=water')
+band "lavawater terminal lava"   "$(val "$lv" last)"  610 1020
+band "lavawater steam peak"      "$(val "$st" max)"   135 235
+band "lavawater steam burnout"   "$(val "$st" burnout)" 1 1
+band "lavawater water delta"     "$(val "$wa" delta)"   0 0
+
+# ---- PRD criterion 8: fire spreads, smokes, dies -------------------------
+# burnout=1 on fire IS criterion 8 and is exact. The peaks carry the "reads as
+# a front, not a sheet" claim (fire peak ~4% of a 32534-cell body) and the
+# "smoke outlives the flame" claim.
+echo "[oilfire 256, 3000 steps] PRD 8 -- spread and burnout"
+o=$(run oilfire 256 3000 5)
+fi=$(echo "$o" | grep '^TRAJ material=fire')
+sm=$(echo "$o" | grep '^TRAJ material=smoke')
+oi=$(echo "$o" | grep '^TRAJ material=oil')
+band "oilfire fire burnout"      "$(val "$fi" burnout)" 1 1
+band "oilfire fire peak"         "$(val "$fi" max)"     900 1700
+band "oilfire smoke peak"        "$(val "$sm" max)"     18000 30000
+band "oilfire smoke burnout"     "$(val "$sm" burnout)" 1 1
+band "oilfire oil consumed"      "$(val "$oi" delta)"   -32534 -28000
+
+# ---- PRD criterion 9: the garden -----------------------------------------
+# Plant must GROW (max above its start) and must SURVIVE the fire (burnout=0):
+# a garden where the fire wins completely, or where nothing grows, fails the
+# criterion in opposite directions and both are caught here.
+echo "[garden 256, 3000 steps] PRD 9 -- growth and burning"
+o=$(run garden 256 3000 5)
+pl=$(echo "$o" | grep '^TRAJ material=plant')
+fi=$(echo "$o" | grep '^TRAJ material=fire')
+band "garden plant survives"     "$(val "$pl" burnout)" 0 0
+band "garden plant final"        "$(val "$pl" last)"    600 3000
+band "garden fire burnout"       "$(val "$fi" burnout)" 1 1
+
+# ---- conservation under the harshest sampling ----------------------------
+# Every step, on the 92%-occupancy scene. A transient that reappears by the end
+# is invisible to an endpoint check and fatal in the product.
+echo "[soup 256, 400 steps] conservation at --verify-every 1"
+o=$(run soup 256 400 1)
+band "soup total_delta"          "$(val "$o" total_delta)" 0 0
+band "soup stray"                "$(echo "$o" | grep '^CONSERVATION' | grep -oE 'stray=[0-9]+' | cut -d= -f2)" 0 0
 
 echo
-echo "--- positive control: the leak detector must be able to fire ---"
+echo "--- positive controls: every detector here must be able to FAIL ---"
+
+# CONTROL 1: the band mechanism itself.
+#
+# This whole section exists because a check that silently could not fail let the
+# tuning record rot for months. So the checker gets the same treatment it
+# imposes: prove it rejects, in both directions and on decimals, before any of
+# its green results are believed. Runs in a subshell so the deliberate failures
+# cannot touch the real `fail` flag.
+ctl_band=$(
+    cfail=0
+    cband() { awk "BEGIN{exit !($2 >= $3 && $2 <= $4)}" || cfail=1; }
+    cband inside      5     0    10      || true
+    hits=0
+    for probe in "-1 0 10" "11 0 10" "44.7 22.0 32.0"; do
+        set -- $probe
+        awk "BEGIN{exit !($1 >= $2 && $1 <= $3)}" || hits=$((hits + 1))
+    done
+    echo "$hits"
+)
+if [ "$ctl_band" = "3" ]; then
+    echo "  band rejects 3/3 out-of-range probes (low, high, decimal)   ok"
+else
+    echo "  CONTROL FAILED: the band assertion rejected $ctl_band of 3" >&2
+    echo "  out-of-range probes, so a green behaviour section means nothing." >&2
+    fail=1
+fi
+
+# CONTROL 2: a real, mechanism-level regression must be caught.
+#
+# --disp-reach is the reach a dead-levelling liquid may see. Crippling it to 16
+# must turn the tank's dead-level surface into a visible ramp (basin/reach), and
+# the "tank water spread [0..1]" assertion above must be the thing that notices.
+# This is the end-to-end version of control 1: not "can band() reject a number"
+# but "would this battery actually catch the engine getting worse".
+ctl_lvl=$("$BIN" --verify --scheme propose-commit --scene tank --size 512 \
+            --steps 60000 --seed "$SEED" --verify-every 2000 --disp-reach 16 2>&1 \
+          | grep '^LEVEL')
+ctl_spread=$(echo "$ctl_lvl" | grep -oE 'spread=[0-9]+' | cut -d= -f2)
+if [ -n "$ctl_spread" ] && [ "$ctl_spread" -gt 1 ]; then
+    echo "  crippled reach ramps the tank (spread=$ctl_spread > 1)          ok"
+else
+    echo "  CONTROL FAILED: --disp-reach 16 still levelled the tank" >&2
+    echo "  (spread=$ctl_spread), so the levelling assertion is not measuring" >&2
+    echo "  the reach and cannot catch it regressing." >&2
+    fail=1
+fi
+
+echo
 ctl=$(GR_SEAL_SHRINK=20 "$BIN" --verify --scheme propose-commit --scene vessel \
         --size 256 --steps 100 --seed "$SEED" --verify-every 100 2>&1 \
       | grep "^LEAK worst")

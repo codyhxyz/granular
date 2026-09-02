@@ -265,9 +265,16 @@
 //  This is a RANK-like structural value, not a fitted one: the evaluator does
 //  nothing with it but walk that many cells.
 //
-//  MEASURED, --scene pile --size 256 --seed 7, carried to a hash fixed point:
-//  26.28 degrees. Predicted arctan(1/2) = 26.57. The 0.3 is the staircase
-//  fitting a straight line to a profile that is only piecewise 1-in-2.
+//  MEASURED, --scene pile --seed 7, carried to a hash fixed point:
+//
+//      --size 256    25.85 deg   (left 25.67, right 26.03)
+//      --size 512    28.32 deg   (left 28.36, right 28.28)
+//
+//  Predicted arctan(1/2) = 26.57, and the scatter around it is the staircase:
+//  the fit is a straight line through a profile that is only piecewise 1-in-2,
+//  so it lands within about +-1.5 degrees and the two SIZES disagree by more
+//  than any knob in this file moves it. Quote a size with the angle or the
+//  number means nothing.
 // ---------------------------------------------------------------------------
 //  GR_LADDER_LIQ IS ALSO THE GAS CLASS. The contract's GR_LADDER_GAS was
 //  never a different rung set from GR_LADDER_LIQUID -- it is the same five
@@ -943,12 +950,39 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     // steam plume you can actually see.
     //
     // AC7 asks for a rate that "reads as a reaction rather than an instant
-    // swap or a slow fizzle". 64 is the value that satisfies all three:
-    //   * not an instant swap -- 10% of the blob converted after one second;
-    //   * reads as a reaction -- 49% converted by 5 s, steam peaking at 242
-    //     cells (15% of the blob, 1.8x what 192 produced: a plume, not a wisp);
-    //   * not a fizzle -- 657 at 25 s, 657 at 50 s, 657 at 100 s. Stopped
-    //     dead, 40% of the lava surviving as a crusted persistent hazard.
+    // swap or a slow fizzle". 64 satisfies all three. The sweep above is the
+    // evidence for WHY it is 64 and is kept; the numbers it quoted for the
+    // SHIPPED build were stale and are replaced here.
+    //
+    // ===================================================================
+    //  RE-MEASURED ON THE SHIPPED BUILD. The old text claimed "657 at 25 s,
+    //  657 at 50 s, 657 at 100 s ... 40% of the lava surviving" and a steam
+    //  peak of 242. None of those describes what runs today, and nobody
+    //  sanctioned the change: the dispersion rewrite made lava mobile, and
+    //  Materials.h's own coupling note ("mobility suppresses reactions")
+    //  predicts exactly this. THIS IS THE ROT THE HARNESS COULD NOT SEE,
+    //  which is why scenes-regress.sh now asserts these numbers instead of
+    //  printing them.
+    //
+    //  Protocol, unchanged and quoted so it can be re-run verbatim:
+    //     --verify --scene lavawater --size 256 --seed 7 --steps 12000
+    //              --verify-every 5
+    //
+    //     lava @1s  @5s  @10s  @25s  @50s  @100s   steam pk   stopped by
+    //          1509  952   815   815   815    815    184 @1.0s    10 s
+    //
+    //  * not an instant swap -- 9% of the blob converted after one second;
+    //  * reads as a reaction -- 42% converted by 5 s, with a steam plume
+    //    peaking at 184 cells (11% of the blob) one second in;
+    //  * not a fizzle -- 815 at 10 s and unchanged at 25, 50 and 100 s.
+    //    Stopped dead, 49% of the lava surviving as a crusted persistent
+    //    hazard, +838 stone, and WATER RETURNS TO EXACTLY ITS STARTING
+    //    18200 -- the quench cycle closes to the cell.
+    //
+    //  The criterion is met and the SHAPE of the result is the same; the
+    //  magnitudes moved (more lava survives, a smaller plume) because the
+    //  crust now forms around a blob that deforms faster. 64 still selects.
+    // ===================================================================
     // 256/64 = ~4 sub-steps = 33 ms of contact before it fires. That is a
     // hiss, and it is deliberately NOT instantaneous.
     { GR_TAG_MATCH(GR_TAG_DOUSING), GR_LAVA,
@@ -1022,13 +1056,28 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     //     1.0 s  fire  726  smoke   7372        2.9 s  fire    0  smoke 15201
     //     1.9 s  fire 1248  smoke  22183 (pk)   4.4 s  fire    0  smoke     0
     //
-    // A clean rise-peak-fall: the front crosses ~90 cells in ~280 steps, i.e.
-    // 0.32 cells/step = 39 CELLS PER SECOND ON SCREEN, the fire peak is 3.8% of
-    // the body (a thin front, not a sheet of flame), and it is out at 2.9 s with
-    // the smoke clearing by 4.4 s. Spreads, smokes, dies -- criterion 8, with
-    // burnout=1 reported by the harness. 39 cells/s is the number to quote: it
-    // means a painted oil lake 2048 cells wide takes ~26 s to burn across, which
-    // is watchable at any zoom.
+    // A clean rise-peak-fall. The table above is the evidence for the VALUE;
+    // for the SHIPPED build the numbers are these, re-measured with the same
+    // scene and seed at --verify-every 5 so the peaks are real peaks:
+    //
+    //     fire  peak 1263 @ 2.0 s (3.9% of the body -- a thin front, not a
+    //                              sheet of flame), 3 cells left at 3.0 s,
+    //                              out at 4.0 s
+    //     smoke peak 24393 @ 2.3 s, 15005 still standing at 3.0 s,
+    //                              cleared by 5.0 s
+    //     oil   32534 -> 656, i.e. 2.0% survives as an unburnt residue
+    //
+    // Spreads, smokes, dies -- criterion 8, with burnout=1 reported by the
+    // harness, and the smoke outliving the flame by 1.25x so it still reads as
+    // the EVIDENCE that fire ran.
+    //
+    // TWO CORRECTIONS TO WHAT THIS USED TO SAY. It claimed the fire was "out at
+    // 2.9 s ... with the smoke clearing by 4.4 s", and elsewhere in this file
+    // that oilfire finishes "with no unburnt island left". Both were measured
+    // before the dispersion rewrite. Burnout is now 4.0 s, clearance 5.0 s, and
+    // 656 cells DO survive -- oil that reached the walls and the floor corners
+    // ahead of the front, which is a consequence of oil being mobile, not of the
+    // fire being weak. The residue is stable and stays 656 out to 20 s.
     { GR_FIRE,  GR_TAG_MATCH(GR_TAG_FLAMMABLE),
       64 /* fitted:AC8 -- ~4 steps (33 ms); front speed 39 cells/s, measured */,
       GR_SMOKE, GR_FIRE,  { 0, 0, 0 } },
