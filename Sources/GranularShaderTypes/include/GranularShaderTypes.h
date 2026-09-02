@@ -86,8 +86,17 @@
 
 /// bits 1..3 -- MOMENTUM: which rung this cell last actually took, so the
 /// ladder can be biased toward repeating it. Values are the rung indices
-/// 0..4 (V, VL, VR, L, R) plus GR_M_HOP for a multi-cell lateral, and
-/// GR_M_NONE for "did not move".
+/// 0..4 (V, VL, VR, L, R) plus GR_M_HOP for a multi-cell lateral. Which SIDE
+/// is not stored twice -- FLOW above already holds it.
+///
+/// GR_M_NONE IS DELIBERATELY 0, WHICH IS ALSO RUNG V, and that is not a
+/// collision to be tidied up later. The only thing anything asks this field is
+/// "did the last move have a horizontal component, and how much", and "I fell
+/// straight down" and "I did not move" are the same answer: none. Making them
+/// one code means a ZERO-INITIALISED cell -- from the scene generator, from the
+/// brush, from a reaction product -- is already correct with no cooperation
+/// from the host and no stamping pass, which is the same argument regB's
+/// count-up direction rests on.
 ///
 /// A bias only touches what a mover TRIES FIRST, never what it may LAND ON --
 /// containment lives in pc_can_enter, so the sealed vessel is safe by
@@ -95,8 +104,8 @@
 /// WHETHER it is one, so conservation is untouched.
 #define GR_F_MOM_SHIFT 1
 #define GR_F_MOM_MASK  (7 << GR_F_MOM_SHIFT)
+#define GR_M_NONE 0
 #define GR_M_HOP  5
-#define GR_M_NONE 7
 
 // ---------------------------------------------------------------------------
 //  MOVEMENT LADDER (PRINCIPLES §3)

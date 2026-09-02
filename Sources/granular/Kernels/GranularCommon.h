@@ -211,6 +211,41 @@ inline uchar4 gr_with_flow(uchar4 c, bool right) {
     return c;
 }
 
+// --- momentum -------------------------------------------------------------
+//
+//  THE RUNG THIS CELL LAST ACTUALLY TOOK. Three bits, read from the cell's own
+//  immutable state at time t and written once, in commit, into the byte at its
+//  new home. Never read from anything mutated mid-pass: L1 requires a strict
+//  total order that BOTH threads evaluate identically, and a flag read from a
+//  cell somebody else is writing would make them disagree.
+
+inline uint gr_mom(uchar4 c) {
+    return ((uint)c.w & (uint)GR_F_MOM_MASK) >> (uint)GR_F_MOM_SHIFT;
+}
+
+inline uchar4 gr_with_mom(uchar4 c, uint m) {
+    c.w = (uchar)(((uint)c.w & ~(uint)GR_F_MOM_MASK)
+                  | ((m << (uint)GR_F_MOM_SHIFT) & (uint)GR_F_MOM_MASK));
+    return c;
+}
+
+/// Did the last move carry this cell SIDEWAYS at all? Rung V and "did not move"
+/// are the same code and both answer no (see GR_M_NONE). When this is true,
+/// gr_flow() says which side -- the side is stored once, not twice.
+inline bool gr_mom_lateral(uchar4 c) { return gr_mom(c) != (uint)GR_M_NONE; }
+
+/// Was the last move a multi-cell hop, i.e. did this cell actually TRAVEL
+/// rather than merely lean? This is the difference between a front that is
+/// running and a cell that took one diagonal, and it is the only case in which
+/// momentum is allowed to outrank distance (RULE 3).
+inline bool gr_mom_strong(uchar4 c) { return gr_mom(c) == (uint)GR_M_HOP; }
+
+/// The rung a taken intent code corresponds to, for storing as momentum.
+/// Directions 5,6,7 are the riser's V,VL,VR, so the sign is folded back out
+/// here exactly as gr_rung_dir folded it in -- momentum is a RUNG, not a
+/// direction, so a gas and a liquid store the same code for "I went straight".
+inline uint gr_mom_of_dir(uint dir) { return (dir >= 5u) ? (dir - 5u) : dir; }
+
 /// Replace the material of a cell in place. regA (the colour grain and the
 /// probability decorrelator) rides along; regB is a budget belonging to the
 /// OLD material and is cleared.

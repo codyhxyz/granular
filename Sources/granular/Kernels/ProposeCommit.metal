@@ -313,14 +313,40 @@
 //  have a walkable run along their own row; travel is paid in commit, by every
 //  void cell, as six intent bytes a side.
 //
-//  RULE 3 -- PRODUCTIVE BEATS SQUEEZED, THEN FARTHER, THEN MOMENTUM. A side that
-//  lowers the mover is preferred to one that merely relieves pressure; between
-//  two of a kind the LONGER run wins, because dispersal distance is the entire
-//  point of the column and a liquid that always takes the short move is the wet
-//  sand this replaced. FLOW is one bit of persistent momentum, re-tagged on every
-//  move with a horizontal component; without it an unbiased per-step coin makes a
-//  liquid DIFFUSE instead of FLOW, and a symmetric free-standing sheet walks
-//  straight back into the body it came from.
+//  RULE 3 -- PRODUCTIVE, THEN MOMENTUM, THEN FARTHER, THEN FLOW. A side that
+//  lowers the mover is preferred to one that merely relieves pressure, and that
+//  clause is first and must stay first: RULE 1's termination argument needs
+//  "always picks a side that has a lip when one exists". Between two sides of
+//  equal productivity the LONGER run wins, because dispersal distance is the
+//  entire point of the column and a liquid that always takes the short move is
+//  the wet sand this replaced.
+//
+//  MOMENTUM SITS BETWEEN THOSE TWO, and only when it is STRONG -- when the cell
+//  actually TRAVELLED last step (a hop) rather than leaning one diagonal. Then
+//  it keeps going the way it was going even if the other side is longer this
+//  step. Without that, "farther wins" re-decides the side every step from
+//  whatever the surface roughness happens to be, and a spreading front DITHERS
+//  cell by cell instead of running: every cell is individually taking a correct
+//  move and the result does not read as water moving. Three flag bits hold the
+//  rung last taken; the SIDE is not stored twice, FLOW already has it.
+//
+//  MEASURED, --scene tank --size 256 --seed 7, wet columns of 244 -- i.e. how
+//  far the front has reached:
+//
+//      step        8    16    20    24    28    32    36    40
+//      before    153   174   188   203   214   225   241   244
+//      after     157   186   207   224   233   239   241   244
+//
+//  The front runs up to 21 columns ahead of where it used to be and arrives 4
+//  steps sooner. It costs 1.3% (2048^2, alternated, min of four).
+//
+//  IT CANNOT MAKE THE WORLD CHURN, which is the only real hazard: momentum
+//  never ADMITS a move, it only REORDERS moves RULE 1 has already admitted, and
+//  every admitted move strictly lowers the monovariant. A bias over a set of
+//  moves that all decrease a well-founded quantity cannot cycle. The tank still
+//  reaches a BYTE-identical fixed point (step 1305, period 1, shimmer 0) and
+//  the bytehash quiesces on the same step as the mathash, which is the test
+//  that the momentum bits themselves settle rather than shimmering forever.
 //
 //  ---------------------------------------------------------------------------
 //  WHAT THIS COSTS, MEASURED
@@ -935,21 +961,42 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
             }
 
             if (kL != 0u || kR != 0u) {
-                // RULE 3 -- PRODUCTIVE BEATS SQUEEZED, THEN FARTHER, THEN
-                // MOMENTUM. A side that lowers the mover is preferred to one
-                // that merely relieves pressure. Between two of a kind the
-                // LONGER run wins, because dispersal distance is the whole point
-                // of the column and a liquid that always takes the short move is
-                // the wet sand this replaced. FLOW is one bit of persistent
-                // momentum, re-tagged on every move with a horizontal component;
-                // without it an unbiased per-step coin makes a liquid DIFFUSE
-                // instead of FLOW, and a symmetric free-standing sheet walks
-                // straight back into the body it came from.
+                // RULE 3 -- PRODUCTIVE, THEN MOMENTUM, THEN FARTHER, THEN FLOW.
+                //
+                // A side that lowers the mover is preferred to one that merely
+                // relieves pressure. That clause is FIRST and stays first: RULE
+                // 1's termination argument needs "always picks a side that has
+                // a lip when one exists", so nothing may outrank productivity.
+                //
+                // MOMENTUM IS SECOND, AND ONLY WHEN IT IS STRONG. A cell that
+                // HOPPED last step -- that actually travelled, rather than
+                // leaning one diagonal -- keeps going the way it was going even
+                // when the other side offers a longer run this step. Without
+                // it, "farther wins" re-decides the side every step from
+                // whatever the surface roughness happens to be, and a spreading
+                // front DITHERS left/right cell by cell instead of running: the
+                // cells are each individually taking a correct move, and the
+                // result does not read as water moving. A weak momentum (one
+                // diagonal, one lateral) only breaks exact ties, which is what
+                // the single FLOW bit already did.
+                //
+                // WHY THIS CANNOT MAKE THE WORLD CHURN, which is the only real
+                // hazard: momentum never admits a move: it only REORDERS moves
+                // RULE 1 has already admitted, and every admitted move strictly
+                // lowers the monovariant (sum of h^2, then distance to the
+                // nearest reachable lip). A bias over a set of moves that all
+                // decrease a well-founded quantity cannot cycle. Conservation
+                // and the seal are untouched for the same reason from the other
+                // side: this changes what a mover TRIES FIRST, never what it
+                // may LAND ON -- that is pc_can_enter, and it is not consulted
+                // here. --scene tank still reaches a byte-identical fixed point.
                 bool goRight;
                 if (kL != 0u && kR != 0u) {
-                    if (prodL != prodR) goRight = prodR;
-                    else if (kL != kR)  goRight = (kR > kL);
-                    else                goRight = gr_flow(self);
+                    const bool momR = gr_flow(self);
+                    if (prodL != prodR)          goRight = prodR;
+                    else if (gr_mom_strong(self)) goRight = momR;
+                    else if (kL != kR)           goRight = (kR > kL);
+                    else                         goRight = momR;
                 } else {
                     goRight = (kR != 0u);
                 }
@@ -1259,12 +1306,28 @@ inline bool pc_winner(device const uchar4 *src,
 /// Momentum bookkeeping, applied when a byte is written into its new home.
 /// Payload bits only, so material counts cannot see it. The byte hash can,
 /// which is the point: it is the stronger fingerprint.
-inline uchar4 pc_retag_flow(uchar4 b, uint code) {
-    if (gr_is_hop(code)) return gr_with_flow(b, gr_hop_right(code));
-    const int2 dl = gr_dir_delta(gr_intent_dir(code));
+///
+/// TWO FIELDS, ONE WRITE: the SIDE goes in FLOW and the RUNG goes in momentum.
+/// Storing the rung is what separates "this cell is running" from "this cell
+/// leaned once", which one bit cannot say and which is the whole of RULE 3's
+/// momentum term. A straight move along gravity stores GR_M_NONE, so a falling
+/// stream arrives at the floor with no sideways bias and fans by distance,
+/// while a front that hopped arrives still going the way it was going.
+inline uchar4 pc_retag_motion(uchar4 b, uint code) {
+    if (gr_is_hop(code)) {
+        return gr_with_mom(gr_with_flow(b, gr_hop_right(code)), (uint)GR_M_HOP);
+    }
+    const uint  dir = gr_intent_dir(code);
+    const int2  dl  = gr_dir_delta(dir);
+    // A REACT code is not a move: the cell stays where it is, so it has no new
+    // momentum and its old momentum is spent. Same treatment as a lost move.
+    if (gr_intent_kind(code) == (uint)GR_K_REACT) {
+        return gr_with_mom(b, (uint)GR_M_NONE);
+    }
+    b = gr_with_mom(b, gr_mom_of_dir(dir));
     if (dl.x > 0) return gr_with_flow(b, true);
     if (dl.x < 0) return gr_with_flow(b, false);
-    return b;
+    return b;   // straight along gravity: momentum is NONE, FLOW is irrelevant
 }
 
 /// Is some neighbour reacting against me, and if so which row? Only called for
@@ -1302,7 +1365,7 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
     if (pc_winner(src, intent, u, gid, ci, w)) {
         // TRANSPORTED (+ its budget). The arriving occupant ages here and
         // nowhere else -- its old cell writes void or a swap partner below.
-        dst[ci] = pc_age(pc_retag_flow(src[w], (uint)intent[w]), u, gid);
+        dst[ci] = pc_age(pc_retag_motion(src[w], (uint)intent[w]), u, gid);
         return;
     }
 
@@ -1389,7 +1452,10 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
 
     // A cell that TRIED to move and lost re-seeds its FLOW bit, so a parcel
     // pinned against a wall retries the other side next step instead of
-    // stalling forever. Deterministic and payload-only.
+    // stalling forever, and SPENDS ITS MOMENTUM: it did not go anywhere, so
+    // there is no direction to carry. Clearing it here is what stops momentum
+    // from being a way to keep shoving against a wall forever, and it is the
+    // same argument the FLOW re-seed already made. Deterministic, payload-only.
     //
     // `ic != GR_I_NONE` IS LOAD-BEARING AND IS NOT AN OPTIMISATION. This used
     // to fire for every lateral-capable cell every step, which rewrote the
@@ -1397,8 +1463,17 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
     // fixed point in MATERIAL and never in BYTES, and --verify's bytehash
     // shimmered for eternity on a dead pond. A cell that proposed nothing has
     // nothing to retry, so there is nothing to re-seed.
+    //
+    // MOMENTUM MUST BE CLEARED ON THE SAME CONDITION, and for the same reason.
+    // Clearing it unconditionally would rewrite the flags byte of every cell
+    // that has ever moved, once -- harmless -- but clearing it under a
+    // different condition than the FLOW re-seed would give the two fields
+    // different fixed points and re-open exactly that bytehash shimmer. One
+    // condition, both fields.
     if (ic != (uint)GR_I_NONE && gr_lateral_p(myId) != 0u) {
-        self = gr_with_flow(self, ((pc_hash_tie(u, gid) >> 2) & 1u) != 0u);
+        self = gr_with_mom(
+                   gr_with_flow(self, ((pc_hash_tie(u, gid) >> 2) & 1u) != 0u),
+                   (uint)GR_M_NONE);
     }
     dst[ci] = pc_age(self, u, gid);   // TRANSPORTED in place: still ages.
 }
