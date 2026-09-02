@@ -14,82 +14,211 @@
 
 #ifdef __METAL_VERSION__
     #define GR_UINT uint
+    #define GR_U8   uchar
 #else
     #include <stdint.h>
     #define GR_UINT uint32_t
+    #define GR_U8   uint8_t
 #endif
 
-// ---------------------------------------------------------------------------
-// CELL BYTE LAYOUT  (one byte per cell -- deliberately NOT packed further)
-// ---------------------------------------------------------------------------
+// ===========================================================================
+//  CELL FORMAT -- 32 BITS, ONE RGBA8 TEXEL
+// ===========================================================================
 //
-//   bits [1:0]  material, ORDERED BY DENSITY
-//   bit  [2]    FLOW    -- water lateral preference. 0 = left, 1 = right.
-//                          Meaningless for other materials; carried unchanged.
-//   bits [7:3]  TINT    -- 5-bit static per-grain colour jitter, assigned once
-//                          at spawn from hash(x, y, seed) and then carried by
-//                          whatever moves the cell. Free (rides in the same
-//                          byte), makes motion legible in window mode, and acts
-//                          as a conservation tracer: the multiset of full bytes
-//                          is invariant except for FLOW flips.
+//      byte 0 (R)   material   material id, 0 .. GR_MAT_COUNT-1
+//      byte 1 (G)   regA       RANDOM-INITIALISED. Per-grain colour grain and
+//                              the decorrelating input to every probability
+//                              roll, so two adjacent grains of the same
+//                              material do not roll in lockstep.
+//      byte 2 (B)   regB       ZERO-INITIALISED. Fuel, timers, budgets.
+//                              Nothing in the engine reads it yet; a
+//                              transported-with-decrement mechanism (PRINCIPLES
+//                              §7) is the missing consumer and is step-4 work.
+//      byte 3 (A)   flags      bit 0 = FLOW (last lateral spread direction).
+//                              Bits 1..7 reserved.
 //
-// THE DENSITY ORDERING IS LOAD-BEARING. `mat(a) > mat(b)` directly means
-// "a sinks through b" for every mobile pair, and WALL being the maximum means
-// nothing displaces it even before an explicit wall guard.
+//  The material field is NO LONGER density-ordered. Density is a COLUMN in the
+//  property table (Kernels/Materials.h), which is what lets material ids be
+//  assigned for legibility while density stays an independent ordinal rank.
 //
-// NOTE FOR THE PROPOSE/COMMIT AGENT: the design sketch proposed a 4-bit
-// material field with SAND=1, WATER=2. This scaffold uses the 2-bit
-// density-ordered field below instead, because scene generation, the CPU
-// verifier, and the renderer are shared across both schemes and can only have
-// one encoding. Three materials fit in 2 bits with room for the FLOW bit at
-// bit 2, which is exactly what your design needs. The intent buffer is
-// separate and entirely yours -- encode it however you like.
+//  Metal side: a cell is a `uchar4`. Buffers are `device uchar4 *`, textures
+//  are `rgba8Uint` linear views over the identical bytes.
+//  Swift side: a cell is a little-endian `UInt32` (byte 0 in the low 8 bits).
 
-#define GR_EMPTY 0
-#define GR_WATER 1
-#define GR_SAND  2
-#define GR_WALL  3
+#define GR_EMPTY  0
+#define GR_STONE  1
+#define GR_SAND   2
+#define GR_WATER  3
+#define GR_OIL    4
+#define GR_LAVA   5
+#define GR_FIRE   6
+#define GR_SMOKE  7
+#define GR_STEAM  8
+#define GR_PLANT  9
 
-#define GR_MAT_COUNT  4
-#define GR_MAT_MASK   3     // cell & GR_MAT_MASK          -> material
-#define GR_FLOW_BIT   4     // cell & GR_FLOW_BIT          -> water direction
-#define GR_TINT_SHIFT 3     // (cell >> GR_TINT_SHIFT) & GR_TINT_MASK -> tint
-#define GR_TINT_MASK  31
+#define GR_MAT_COUNT 10
+/// Property tables are sized to this and material ids are masked with
+/// GR_MAT_MAX-1 before indexing, so a corrupt byte can never index out of
+/// bounds. Must be a power of two >= GR_MAT_COUNT.
+#define GR_MAT_MAX   16
 
-// ---------------------------------------------------------------------------
-// INTENT BYTE LAYOUT  (propose/commit scheme only; ignored by the others)
-// ---------------------------------------------------------------------------
-//
-// Free and swap variants MUST stay distinct codes. Chain-through legality is
-// the exact test `intent[down] == GR_I_D`; if a swap-down shared the code
-// GR_I_D, a cell whose vacating is conditional would be read as an
-// unconditional vacate and mass would be destroyed.
-
-#define GR_I_NONE 0
-#define GR_I_D    1     // ( 0, +1) free
-#define GR_I_DL   2     // (-1, +1) free
-#define GR_I_DR   3     // (+1, +1) free
-#define GR_I_L    4     // (-1,  0) free
-#define GR_I_R    5     // (+1,  0) free
-#define GR_I_D_S  6     // ( 0, +1) swap
-#define GR_I_DL_S 7     // (-1, +1) swap
-#define GR_I_DR_S 8     // (+1, +1) swap
+/// flags byte
+#define GR_F_FLOW 1     // 0 = prefers left, 1 = prefers right
 
 // ---------------------------------------------------------------------------
-// UNIFORMS  -- bound at BUFFER INDEX 3 on every compute kernel, via setBytes.
+//  MOVEMENT LADDER (PRINCIPLES §3)
+// ---------------------------------------------------------------------------
+//  ONE movement rule: an ordered list of relative offsets, tried in order,
+//  first legal one wins. The list is expressed as a 5-bit mask over RUNGS plus
+//  a vertical sign, so every class in the game is one byte of data:
+//
+//      powder = V | VL | VR                    ( = GR_LADDER_POWDER )
+//      liquid = V | VL | VR | L | R            ( = GR_LADDER_LIQUID )
+//      gas    = liquid, with rises = 1         ( = GR_LADDER_GAS )
+//      static = 0                              ( = GR_LADDER_STATIC )
+//
+//  "V" is the gravity direction: +y for ordinary matter, -y when `rises` is
+//  set. The evaluator applies the sign; a material never names a direction.
+
+#define GR_RUNG_V   1    // straight along gravity
+#define GR_RUNG_VL  2    // diagonal, left
+#define GR_RUNG_VR  4    // diagonal, right
+#define GR_RUNG_L   8    // lateral, left
+#define GR_RUNG_R   16   // lateral, right
+
+#define GR_LADDER_STATIC 0
+#define GR_LADDER_POWDER (GR_RUNG_V | GR_RUNG_VL | GR_RUNG_VR)
+#define GR_LADDER_LIQUID (GR_LADDER_POWDER | GR_RUNG_L | GR_RUNG_R)
+#define GR_LADDER_GAS    GR_LADDER_LIQUID
+
+// ---------------------------------------------------------------------------
+//  DIRECTIONS -- the 8 neighbour offsets, and the rung -> direction map
 // ---------------------------------------------------------------------------
 //
-// All fields are 32-bit unsigned, so the struct is 48 bytes with identical
-// layout on both sides and no padding ambiguity.
+//      0  ( 0, +1)  down          4  (+1,  0)  right
+//      1  (-1, +1)  down-left     5  ( 0, -1)  up
+//      2  (+1, +1)  down-right    6  (-1, -1)  up-left
+//      3  (-1,  0)  left          7  (+1, -1)  up-right
+//
+//  Rung k of a material with vertical sign `rises` maps to direction
+//      k < 3 : k + 5*rises        (0,1,2 downward / 5,6,7 upward)
+//      k >= 3: k                  (laterals are sign-independent)
+//  That map is `gr_rung_dir()` and it is the only place the sign is applied.
+
+#define GR_DIR_COUNT 8
+
+// ---------------------------------------------------------------------------
+//  INTENT BYTE  (propose/commit only). One byte per cell, same geometry.
+// ---------------------------------------------------------------------------
+//
+//      0                        no proposal
+//      1 + dir*3 + kind         a proposal in direction `dir` of kind `kind`
+//
+//      kind 0  GR_K_FREE   move into a void cell (or one provably vacating)
+//      kind 1  GR_K_SWAP   transpose with a strictly less dense occupant
+//      kind 2  GR_K_REACT  the move was BLOCKED and a reaction row fired
+//
+//  Codes therefore run 1..24 and NONE is 0.
+//
+//  THE THREE KINDS MUST STAY DISTINCT CODES. Chain-through legality is the
+//  exact test `intent[d] == free code for direction 0`; if a swap or a reaction
+//  shared that code, a conditional vacate would read as an unconditional one
+//  and mass would be destroyed.
+
+#define GR_I_NONE  0
+#define GR_K_FREE  0
+#define GR_K_SWAP  1
+#define GR_K_REACT 2
+#define GR_I_KINDS 3
+#define GR_I_CODE_COUNT (1 + GR_DIR_COUNT * GR_I_KINDS)   // 25
+
+// ---------------------------------------------------------------------------
+//  PROPERTY TABLE ROW  (the data is in Kernels/Materials.h)
+// ---------------------------------------------------------------------------
+//
+//  PRINCIPLES §2: materials are rows, never code. Every column below is read by
+//  the single stencil evaluator; none of them is branched on by material id.
+//  PRINCIPLES §12: every value is annotated `rank`, `ratio` or `fitted:<target>`
+//  in the data file. A value that is none of those is deleted, not tuned.
+
+typedef struct {
+    /// ORDINAL rank only, never a magnitude. `density[a] > density[b]` is
+    /// exactly "a sinks through b". Void is 0.
+    GR_U8 density;
+    /// Bitmask over GR_RUNG_*. 0 means the material never moves.
+    GR_U8 ladder;
+    /// 1 = gravity points -y for this material (the gas classes).
+    GR_U8 rises;
+    /// 1 = a denser mover may enter or swap with this cell. Void and every
+    /// mobile material are displaceable; static matter is not.
+    GR_U8 displaceable;
+    /// 1 for exactly the void material. A move into a void cell is FREE; a move
+    /// into any other displaceable cell is a SWAP.
+    GR_U8 isVoid;
+    /// Probability /255 that a DIAGONAL rung is taken when it is legal.
+    /// This is the angle-of-repose knob (PRINCIPLES §6): free-fall along the
+    /// straight rung is deterministic, toppling is not.
+    GR_U8 toppleP;
+    /// Probability /255 that a LATERAL rung is taken when it is legal.
+    /// This is viscosity / dispersion, expressed the only way PRINCIPLES §6
+    /// allows: as a probability, not as a multi-cell hop.
+    GR_U8 lateralP;
+    /// Tag-class bitmask (GR_TAG_*). Reaction rows may match a tag instead of a
+    /// material id, so one row covers a whole class (PRINCIPLES §8).
+    GR_U8 tags;
+    /// Base colour. Presentation only; modulated per-cell by regA.
+    GR_U8 r, g, b;
+    GR_U8 _pad;
+} GRMaterial;
+
+// Tag classes. Keep this list short -- PRINCIPLES §8 budgets design attention
+// on the ~10 tags, not the ~20 materials.
+#define GR_TAG_FLAMMABLE  1   // ignites on contact with fire or lava
+#define GR_TAG_DOUSING    2   // quenches lava and fire
+
+// ---------------------------------------------------------------------------
+//  REACTION TABLE ROW  (the data is in Kernels/Materials.h)
+// ---------------------------------------------------------------------------
+//
+//  PRINCIPLES §5: a reaction IS a failed move. Rows are keyed on the ORDERED
+//  pair (mover, blocker) and evaluated exactly where the propose pass has
+//  already rejected the move, on materials already in registers. There is no
+//  second grid pass and no adjacency scan.
+//
+//  `mover` and `blocker` each hold either a material id, or GR_TAG_MATCH(t)
+//  meaning "any material carrying tag bit t".
+//  `newMover` / `newBlocker` hold a material id, or GR_KEEP for "unchanged".
+//  `p` is the probability /255 that the row fires once it matches.
+//
+//  FIRST MATCH WINS, in table order. Put specific rows above tag rows.
+
+#define GR_KEEP 255
+/// Wrap a GR_TAG_* bit for use in a row's mover/blocker column.
+#define GR_TAG_MATCH(t) ((GR_U8)(0x80u | (t)))
+#define GR_MATCH_IS_TAG 0x80
+
+typedef struct {
+    GR_U8 mover;
+    GR_U8 blocker;
+    GR_U8 p;
+    GR_U8 newMover;
+    GR_U8 newBlocker;
+    GR_U8 _pad[3];
+} GRReaction;
+
+// ===========================================================================
+//  UNIFORMS  -- bound at BUFFER INDEX 3 on every compute kernel, via setBytes.
+// ===========================================================================
 
 typedef struct {
     // --- geometry ---------------------------------------------------------
     GR_UINT width;      // PADDED grid width  in cells (= size + 2*halo)
     GR_UINT height;     // PADDED grid height in cells (= size + 2*halo)
-    GR_UINT stride;     // BYTES PER ROW. >= width, rounded up for texture
-                        // alignment. ALWAYS index with y*stride + x, NEVER
-                        // y*width + x. This is the #1 way to corrupt the grid.
-    GR_UINT halo;       // WALL ring thickness. Interior (simulated) cells are
+    GR_UINT stride;     // CELLS PER ROW (not bytes -- the cell is 4 bytes now).
+                        // >= width, rounded up so both the rgba8Uint grid view
+                        // and the r8Uint intent view are legally aligned.
+                        // ALWAYS index with y*stride + x, NEVER y*width + x.
+    GR_UINT halo;       // STONE ring thickness. Interior (simulated) cells are
                         // x,y in [halo, halo+size). Always >= 1 and EVEN.
     GR_UINT size;       // interior edge length -- the number the bench reports
 
@@ -102,9 +231,8 @@ typedef struct {
 
     // --- world ------------------------------------------------------------
     GR_UINT seed;       // world seed, for any hash the kernel wants
-    GR_UINT chainDepth; // propose/commit CHAIN_DEPTH (default 16). The halo is
-                        // guaranteed >= chainDepth, so a K-deep downward scan
-                        // from any interior cell stays in bounds.
+    GR_UINT chainDepth; // propose/commit downward scan depth (default 16). The
+                        // halo is guaranteed >= chainDepth.
     GR_UINT flags;      // see GR_FLAG_* below
 } GRUniforms;
 
