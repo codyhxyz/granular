@@ -94,26 +94,16 @@ final class WindowMode {
         app.run()
     }
 
-    /// One dispatch of `palette_dump`, GR_MAT_MAX threads, at startup.
+    /// The HUD swatch colours. This used to be a THIRD hand-rolled dispatch of
+    /// `palette_dump` sitting beside Palette.read's -- which is the same shape of
+    /// duplication Palette.swift exists to delete, one level up: two copies of
+    /// the reader rather than two copies of the table. It now calls the one
+    /// reader, and installs the live columns into `Measure` on the way past so a
+    /// PNG dumped from the window agrees with the window.
     private static func readPalette(ctx: GPUContext) throws
         -> [(r: UInt8, g: UInt8, b: UInt8)] {
-        let n = Int(GR_MAT_MAX)
-        let pso = try ctx.device.makeComputePipelineState(function: ctx.function("palette_dump"))
-        guard let buf = ctx.device.makeBuffer(length: n * 4, options: .storageModeShared),
-              let cb = ctx.queue.makeCommandBuffer(),
-              let enc = cb.makeComputeCommandEncoder() else {
-            throw GRError("could not dispatch palette_dump")
-        }
-        enc.setComputePipelineState(pso)
-        enc.setBuffer(buf, offset: 0, index: 0)
-        enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1),
-                            threadsPerThreadgroup: MTLSize(width: min(n, pso.maxTotalThreadsPerThreadgroup),
-                                                           height: 1, depth: 1))
-        enc.endEncoding()
-        cb.commit()
-        cb.waitUntilCompleted()
-        let p = buf.contents().bindMemory(to: UInt8.self, capacity: n * 4)
-        return (0..<n).map { (r: p[$0 * 4], g: p[$0 * 4 + 1], b: p[$0 * 4 + 2]) }
+        Palette.install(ctx: ctx)
+        return try Palette.read(ctx: ctx).rgb.map { (r: $0.0, g: $0.1, b: $0.2) }
     }
 }
 

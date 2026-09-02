@@ -31,40 +31,54 @@ import GranularShaderTypes
 /// mode that has a device.
 enum Palette {
 
-    /// One dispatch of `palette_dump`, GR_MAT_MAX threads. Returns the (r,g,b)
-    /// column of `gMaterials`, in material-id order.
-    static func read(ctx: GPUContext) throws -> [(UInt8, UInt8, UInt8)] {
+    /// One dispatch of `palette_dump`, 2*GR_MAT_MAX threads. Returns the (r,g,b)
+    /// colour column of `gMaterials` AND the decay column (lifetime in steps,
+    /// and the material id the row turns this one into), both in material-id
+    /// order, both straight off the one table.
+    ///
+    /// The decay column is here for exactly the reason the colour column is.
+    /// `gr_cell_colour()` fades a cell toward its decay product as regB climbs
+    /// (PRINCIPLES 1 -- the fuel channel has to be visible), so the PNG dump has
+    /// to do the same arithmetic, so it needs the same two numbers. Retyping
+    /// them into Swift would re-create the second source this file was written
+    /// to delete.
+    static func read(ctx: GPUContext) throws -> (rgb: [(UInt8, UInt8, UInt8)],
+                                                 decay: [(lifetime: Int, product: Int)]) {
         let n = Int(GR_MAT_MAX)
         let pso = try ctx.device.makeComputePipelineState(function: ctx.function("palette_dump"))
-        guard let buf = ctx.device.makeBuffer(length: n * 4, options: .storageModeShared),
+        guard let buf = ctx.device.makeBuffer(length: n * 2 * 4, options: .storageModeShared),
               let cb = ctx.queue.makeCommandBuffer(),
               let enc = cb.makeComputeCommandEncoder() else {
             throw GRError("could not dispatch palette_dump")
         }
         enc.setComputePipelineState(pso)
         enc.setBuffer(buf, offset: 0, index: 0)
-        enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1),
+        enc.dispatchThreads(MTLSize(width: n * 2, height: 1, depth: 1),
                             threadsPerThreadgroup: MTLSize(
-                                width: min(n, pso.maxTotalThreadsPerThreadgroup),
+                                width: min(n * 2, pso.maxTotalThreadsPerThreadgroup),
                                 height: 1, depth: 1))
         enc.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
 
-        let p = buf.contents().bindMemory(to: UInt8.self, capacity: n * 4)
-        var out: [(UInt8, UInt8, UInt8)] = []
-        out.reserveCapacity(n)
+        let p = buf.contents().bindMemory(to: UInt8.self, capacity: n * 2 * 4)
+        var rgb: [(UInt8, UInt8, UInt8)] = []
+        var decay: [(lifetime: Int, product: Int)] = []
+        rgb.reserveCapacity(n)
+        decay.reserveCapacity(n)
         for i in 0..<n {
-            let r: UInt8 = p[i * 4]
-            let g: UInt8 = p[i * 4 + 1]
-            let b: UInt8 = p[i * 4 + 2]
-            out.append((r, g, b))
+            rgb.append((p[i * 4], p[i * 4 + 1], p[i * 4 + 2]))
+            let o = (n + i) * 4
+            // Fourth component is "this material has a decay row"; without it a
+            // row with lifetime 0 would be indistinguishable from no row.
+            decay.append(p[o + 3] == 0 ? (0, i)
+                                       : (Int(p[o]), Int(p[o + 1])))
         }
-        return out
+        return (rgb, decay)
     }
 
-    /// Point `Measure.palette` at the real table. Call once, after the context
-    /// exists and before anything can dump a PNG.
+    /// Point `Measure.palette` and `Measure.decay` at the real table. Call once,
+    /// after the context exists and before anything can dump a PNG.
     ///
     /// Deliberately non-throwing: a debug dump losing its colours must never be
     /// able to fail a `--verify` run, which is a correctness instrument. On the
@@ -72,6 +86,7 @@ enum Palette {
     /// dump is merely stale, exactly as it was before.
     static func install(ctx: GPUContext) {
         guard let live = try? read(ctx: ctx) else { return }
-        Measure.palette = live
+        Measure.palette = live.rgb
+        Measure.decay   = live.decay
     }
 }

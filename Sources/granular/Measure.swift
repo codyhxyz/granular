@@ -570,10 +570,31 @@ enum Measure {
         ( 68, 158,  66),  // plant
     ]
 
+    /// The DECAY column: per material, how many steps its budget lasts and what
+    /// it turns into. Same status as `palette` above -- PRESENTATION ONLY, NOT
+    /// the source of truth, overwritten by `Palette.install(ctx:)` with the real
+    /// column read off the GPU.
+    ///
+    /// The fallback below is deliberately ALL ZEROS rather than a hand-copied
+    /// mirror of the three decay rows in Materials.h. A stale lifetime would
+    /// make the dump fade cells at the wrong rate -- a false alarm against a
+    /// correct renderer, which is precisely the bug `palette` had. Zeros mean
+    /// "no material decays", so a GPU-less dump loses the fade entirely and
+    /// obviously, instead of showing a plausible wrong one.
+    static var decay: [(lifetime: Int, product: Int)] =
+        Array(repeating: (lifetime: 0, product: 0), count: Int(GR_MAT_MAX))
+
     /// RGB8 raster of an interior region, nearest-neighbour downsampled so the
     /// output is at most `maxDim` on its long side. Per-cell brightness is
-    /// modulated by regA the same way the renderer does it, so a pile has grain
-    /// and a dump does not look like flat poster paint.
+    /// modulated by regA, and the cell is faded toward its decay product by
+    /// regB, the same way the renderer does both -- so a pile has grain, a dying
+    /// flame is visibly dying, and a dump does not look like flat poster paint.
+    ///
+    /// THIS MUST TRACK `gr_cell_colour()` IN Kernels/Render.metal. `GR_PNG=` is
+    /// the documented pre-flight check on the render path, so any arithmetic
+    /// here that the shader does not do (or vice versa) makes a correct renderer
+    /// look broken. The numbers both sides use come from the one GPU table via
+    /// `Palette.install`; only the two lines of arithmetic are duplicated.
     static func raster(_ v: GridView, x0: Int, y0: Int, w: Int, h: Int,
                        maxDim: Int = 1024) -> (px: [UInt8], w: Int, h: Int) {
         let ax0 = max(0, x0), ay0 = max(0, y0)
@@ -598,10 +619,34 @@ enum Measure {
                     // +/-18% and so gave the dump more grain than the window --
                     // the second half of the same drift the palette above had.
                     let gain = m == Int(GR_EMPTY) ? 1.0 : (0.88 + 0.24 * regA)
+                    var cr = min(255.0, Double(base.0) * gain)
+                    var cg = min(255.0, Double(base.1) * gain)
+                    var cb = min(255.0, Double(base.2) * gain)
+
+                    // regB -> fade toward the decay product. The shader's
+                    // `mix(c, dest, t*t*0.7)`, with the same squared ramp and
+                    // the same 0.7 cap; see the long note above gr_cell_colour.
+                    let d = m < decay.count ? decay[m] : (lifetime: 0, product: m)
+                    if d.lifetime > 0 {
+                        let t = min(1.0, Double((cell >> 16) & 0xFF) / Double(d.lifetime))
+                        let f = t * t * 0.7
+                        let p = d.product
+                        let dst: (Double, Double, Double)
+                        if p == m {
+                            dst = (cr * 0.35, cg * 0.35, cb * 0.35)
+                        } else {
+                            let q = p < palette.count ? palette[p] : (255, 0, 255)
+                            dst = (Double(q.0), Double(q.1), Double(q.2))
+                        }
+                        cr += (dst.0 - cr) * f
+                        cg += (dst.1 - cg) * f
+                        cb += (dst.2 - cb) * f
+                    }
+
                     let o = (r * ow + c) * 3
-                    buf[o + 0] = UInt8(min(255.0, Double(base.0) * gain))
-                    buf[o + 1] = UInt8(min(255.0, Double(base.1) * gain))
-                    buf[o + 2] = UInt8(min(255.0, Double(base.2) * gain))
+                    buf[o + 0] = UInt8(max(0.0, min(255.0, cr)))
+                    buf[o + 1] = UInt8(max(0.0, min(255.0, cg)))
+                    buf[o + 2] = UInt8(max(0.0, min(255.0, cb)))
                 }
             }
         }

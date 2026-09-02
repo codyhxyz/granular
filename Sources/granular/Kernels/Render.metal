@@ -79,8 +79,61 @@ vertex GRVaryings render_vertex(uint vid [[vertex_id]])
     return out;
 }
 
+// ---------------------------------------------------------------------------
+//  THE BUDGET IS VISIBLE -- PRINCIPLES 1, and the obligation the regB commit
+//  incurred and did not pay.
+// ---------------------------------------------------------------------------
+//  1 says: "every bit of per-cell state must map to something visible, or it
+//  does not ship. 'Add a fuel channel' obliges 'show burning cells getting
+//  darker' in the same commit." regB shipped as a live 0..255 age that decides
+//  three material transitions, and gr_lifetime() was written for this exact
+//  call site -- and had ZERO callers. A flame at age 1 and a flame at age 23
+//  were the same pixel, so PRD criterion 8 ("fire has a budget and dies out")
+//  read on screen as flames blinking off at random, and its only evidence was
+//  a count in a log line. That is the failure mode 1 calls NEGATIVE value.
+//
+//  THE RULE: A CELL FADES TOWARD WHAT IT IS ABOUT TO BECOME. Not a brightness
+//  ramp -- the destination colour, read from the decay row's own product:
+//
+//      FIRE  (255,214, 92) -> SMOKE (168,164,170)   a flame gutters to grey
+//      STEAM (206,224,236) -> WATER ( 48,108,208)   a plume condenses to blue
+//      SMOKE (168,164,170) -> EMPTY ( 14, 14, 18)   evidence fades out
+//
+//  So the transition stops being a pop and becomes a thing you watch happen,
+//  which is the causal chain 1 is actually about. It is ONE expression with no
+//  branch on material id (2): both the lifetime and the product are table
+//  reads, and a material with no decay row reads lifetime 0 and is untouched.
+//
+//  WHY THE RAMP IS SQUARED AND CAPPED AT 0.7. Linear-to-full would make a
+//  flame indistinguishable from smoke well before it becomes smoke, which
+//  trades one illegibility for another. Squared keeps the first half of the
+//  budget clearly the material it still is (at half life it is 17% shifted)
+//  and spends the visible change on the end (69% at 5/6 life), which is what
+//  "guttering" looks like; the 0.7 cap leaves the actual transition a visible
+//  step rather than a dissolve to nothing.
+
+/// The material a decaying cell is HEADED FOR. Table read, no branch on
+/// material id. A GR_KEEP row is a pure timer with no product, so it has no
+/// destination colour and returns itself -- the caller darkens instead, which
+/// keeps the channel visible rather than silently invisible again.
+static inline uint gr_decay_product(uint m)
+{
+    const int r = gr_decay_find(m);
+    if (r < 0) return m;
+    const uint nm = (uint)gReactions[r].newMover;
+    return (nm == (uint)GR_KEEP) ? m : nm;
+}
+
 /// Colour of one interior cell: base colour from the property table, modulated
-/// by regA. THE one line that separates a material from poster paint.
+/// by regA, then faded toward its decay product by regB. THE one line that
+/// separates a material from poster paint, and the one that makes its budget
+/// something you can see.
+///
+/// MIRRORED ON THE HOST by Measure.raster(). The two must agree or `GR_PNG=`,
+/// the documented pre-flight check on the render path, reports a false alarm
+/// against a correct renderer -- which has already happened once here (see
+/// Palette.swift). The host reads BOTH the colour column and the decay column
+/// off the GPU through palette_dump, so there is still exactly one source.
 static inline float3 gr_cell_colour(uchar4 b)
 {
     const uint m = gr_mat(b);
@@ -88,9 +141,23 @@ static inline float3 gr_cell_colour(uchar4 b)
                       float(gMaterials[m].g),
                       float(gMaterials[m].b)) * (1.0 / 255.0);
     // regA -> +/-12% brightness. Void stays flat so it reads as void, not noise.
-    if (!gr_is_void(m)) {
-        const float jitter = (float(gr_regA(b)) / 255.0 - 0.5) * 0.24;
-        c = saturate(c * (1.0 + jitter));
+    if (gr_is_void(m)) return c;
+    const float jitter = (float(gr_regA(b)) / 255.0 - 0.5) * 0.24;
+    c = saturate(c * (1.0 + jitter));
+
+    // regB -> how far through its budget this cell is. 0 for everything without
+    // a decay row, which is most of the world, and then this whole block folds
+    // away for those materials.
+    const uint lt = gr_lifetime(m);
+    if (lt != 0u) {
+        const float t = saturate(float(gr_regB(b)) / float(lt));
+        const uint  p = gr_decay_product(m);
+        const float3 dest = (p == m)
+            ? c * 0.35                          // pure timer: no product to name
+            : float3(float(gMaterials[p].r),
+                     float(gMaterials[p].g),
+                     float(gMaterials[p].b)) * (1.0 / 255.0);
+        c = mix(c, dest, t * t * 0.7);
     }
     return c;
 }
@@ -158,14 +225,36 @@ fragment float4 render_fragment(GRVaryings in [[stage_in]],
 //  not visible to Swift (Kernels/ is excluded from the Swift target), so the
 //  host asks the GPU for the column instead. Runs exactly once, at startup.
 //
-//  out[i] = (r, g, b, density)
+//  TWO BLOCKS OF GR_MAT_MAX, dispatched as one grid of 2*GR_MAT_MAX threads:
+//
+//      out[i]               = (r, g, b, density)
+//      out[GR_MAT_MAX + i]  = (lifetime, decay product id, 0, has-decay-row)
+//
+//  The second block exists for the same reason as the first. gr_cell_colour()
+//  now fades a cell toward its decay product, and Measure.raster() has to
+//  reproduce that or `GR_PNG=` -- the documented pre-flight check on the render
+//  path -- starts reporting a false alarm against a correct renderer. Retyping
+//  the three lifetimes on the host is exactly the drift Palette.swift exists to
+//  stop, so the decay column comes off the GPU too.
+//
+//  `lifetime` is 0 for every material without a decay row, so the fourth
+//  component is what distinguishes "no row" from "a row with lifetime 0".
 // ---------------------------------------------------------------------------
 kernel void palette_dump(device uchar4 *out [[buffer(0)]],
                          uint i [[thread_position_in_grid]])
 {
-    if (i >= (uint)GR_MAT_MAX) return;
-    out[i] = uchar4(gMaterials[i].r, gMaterials[i].g, gMaterials[i].b,
-                    gMaterials[i].density);
+    if (i < (uint)GR_MAT_MAX) {
+        out[i] = uchar4(gMaterials[i].r, gMaterials[i].g, gMaterials[i].b,
+                        gMaterials[i].density);
+        return;
+    }
+    const uint m = i - (uint)GR_MAT_MAX;
+    if (m >= (uint)GR_MAT_MAX) return;
+    const int  row = gr_decay_find(m);
+    out[i] = uchar4((uchar)gr_lifetime(m),
+                    (uchar)gr_decay_product(m),
+                    0,
+                    (uchar)(row < 0 ? 0 : 1));
 }
 
 // ---------------------------------------------------------------------------
