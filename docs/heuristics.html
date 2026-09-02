@@ -1,0 +1,429 @@
+<title>Falling sand: the download</title>
+<style>
+:root {
+  --ground:#F3F2EF; --raise:#FFFFFF; --ink:#1A1C1E; --ink2:#4A4F55; --ink3:#797F86;
+  --rule:#DEDCD6; --rule2:#EBE9E4; --accent:#2F5FAD;
+  --s-todepond:#6D4AC4; --s-noita:#B4541A; --s-devblogs:#A8842A;
+  --s-tpt:#2E7D6B; --s-lineage:#3E6081; --s-philosophy:#6B7280;
+  --serif:Charter,"Bitstream Charter","Iowan Old Style","Palatino Linotype",Georgia,serif;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --ground:#141618; --raise:#1B1E21; --ink:#E7E5E1; --ink2:#AEB3B8; --ink3:#7C8288;
+    --rule:#2B2F33; --rule2:#232629; --accent:#7DA5E8;
+    --s-todepond:#A98CE8; --s-noita:#E08348; --s-devblogs:#D4AF56;
+    --s-tpt:#5FB8A2; --s-lineage:#7BA0C8; --s-philosophy:#9AA1AA;
+  }
+}
+:root[data-theme="dark"] {
+  --ground:#141618; --raise:#1B1E21; --ink:#E7E5E1; --ink2:#AEB3B8; --ink3:#7C8288;
+  --rule:#2B2F33; --rule2:#232629; --accent:#7DA5E8;
+  --s-todepond:#A98CE8; --s-noita:#E08348; --s-devblogs:#D4AF56;
+  --s-tpt:#5FB8A2; --s-lineage:#7BA0C8; --s-philosophy:#9AA1AA;
+}
+:root[data-theme="light"] {
+  --ground:#F3F2EF; --raise:#FFFFFF; --ink:#1A1C1E; --ink2:#4A4F55; --ink3:#797F86;
+  --rule:#DEDCD6; --rule2:#EBE9E4; --accent:#2F5FAD;
+  --s-todepond:#6D4AC4; --s-noita:#B4541A; --s-devblogs:#A8842A;
+  --s-tpt:#2E7D6B; --s-lineage:#3E6081; --s-philosophy:#6B7280;
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--ground); color:var(--ink); font-family:var(--sans);
+  line-height:1.6; -webkit-font-smoothing:antialiased; }
+.wrap { max-width:1120px; margin:0 auto; padding:0 24px 96px; }
+a { color:var(--accent); }
+a:focus-visible, summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; border-radius:2px; }
+
+/* masthead */
+.mast { padding:72px 0 40px; border-bottom:2px solid var(--ink); }
+.eyebrow { font-family:var(--mono); font-size:11px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--ink3); margin:0 0 20px; }
+h1 { font-family:var(--serif); font-weight:600; font-size:clamp(38px,6vw,64px); line-height:1.04;
+  letter-spacing:-.02em; margin:0 0 20px; text-wrap:balance; max-width:16ch; }
+.lede { font-family:var(--serif); font-size:clamp(17px,2vw,20px); line-height:1.55; color:var(--ink2);
+  max-width:60ch; margin:0 0 32px; }
+.stats { display:flex; flex-wrap:wrap; gap:0; border:1px solid var(--rule); background:var(--raise);
+  border-radius:3px; overflow:hidden; }
+.stat { flex:1 1 130px; padding:14px 18px; border-right:1px solid var(--rule); }
+.stat:last-child { border-right:0; }
+.stat b { display:block; font-family:var(--mono); font-size:24px; font-variant-numeric:tabular-nums;
+  font-weight:600; letter-spacing:-.02em; }
+.stat span { font-family:var(--mono); font-size:10px; letter-spacing:.11em; text-transform:uppercase; color:var(--ink3); }
+
+/* layout */
+.cols { display:grid; grid-template-columns:1fr; gap:0; }
+@media (min-width:1000px) { .cols { grid-template-columns:188px 1fr; gap:56px; } }
+nav.rail { display:none; }
+@media (min-width:1000px) {
+  nav.rail { display:block; position:sticky; top:32px; align-self:start; padding-top:56px; }
+}
+nav.rail p { font-family:var(--mono); font-size:10px; letter-spacing:.12em; text-transform:uppercase;
+  color:var(--ink3); margin:0 0 12px; }
+nav.rail ul { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:2px;
+  border-left:1px solid var(--rule); }
+nav.rail a { display:flex; align-items:center; gap:9px; padding:6px 0 6px 14px; margin-left:-1px;
+  border-left:2px solid transparent; color:var(--ink2); text-decoration:none; font-size:13.5px; }
+nav.rail a:hover { color:var(--ink); border-left-color:var(--rule); }
+.dot { width:8px; height:8px; flex:none; border-radius:1px; }
+.dot[data-s="todepond"]{background:var(--s-todepond)} .dot[data-s="noita"]{background:var(--s-noita)}
+.dot[data-s="devblogs"]{background:var(--s-devblogs)} .dot[data-s="tpt"]{background:var(--s-tpt)}
+.dot[data-s="lineage"]{background:var(--s-lineage)} .dot[data-s="philosophy"]{background:var(--s-philosophy)}
+
+section.band { padding-top:56px; }
+h2 { font-family:var(--serif); font-size:26px; font-weight:600; letter-spacing:-.01em; margin:0 0 6px; }
+.bsub { color:var(--ink2); margin:0 0 26px; max-width:62ch; font-size:15px; }
+
+/* entry */
+.h { padding:22px 0; border-top:1px solid var(--rule2); }
+.h:first-child { border-top:0; }
+.h header { display:flex; gap:16px; align-items:baseline; justify-content:space-between; margin-bottom:9px; }
+.h h4 { font-family:var(--sans); font-size:14px; font-weight:650; letter-spacing:-.005em; margin:0;
+  text-wrap:balance; }
+.pw { display:flex; gap:2.5px; flex:none; padding-top:4px; }
+.pw i { width:6px; height:6px; border-radius:1px; display:block; }
+.pw i.on { background:var(--ink3); }
+.pw i.off { background:var(--rule); }
+.stmt { font-family:var(--serif); font-size:16.5px; line-height:1.58; margin:0 0 12px; max-width:66ch; }
+.gen { font-size:13.5px; line-height:1.6; color:var(--ink2); margin:0 0 10px; max-width:70ch; }
+.lbl { font-family:var(--mono); font-size:9.5px; letter-spacing:.13em; text-transform:uppercase;
+  color:var(--ink3); margin-right:9px; }
+.src { font-family:var(--mono); font-size:11px; margin:0; color:var(--ink3); }
+.src a { text-decoration:none; border-bottom:1px solid var(--rule); }
+.src a:hover { border-bottom-color:var(--accent); }
+
+/* starters */
+.starters { border:1px solid var(--rule); border-radius:3px; background:var(--raise); padding:4px 24px; }
+.h.starter .stmt { font-size:17.5px; }
+
+/* strata */
+.stratum { padding-top:64px; scroll-margin-top:24px; }
+.shead { display:flex; gap:16px; align-items:stretch; margin-bottom:8px; }
+.sband { width:5px; flex:none; border-radius:2px; }
+.stratum[data-s="todepond"] .sband{background:var(--s-todepond)}
+.stratum[data-s="noita"] .sband{background:var(--s-noita)}
+.stratum[data-s="devblogs"] .sband{background:var(--s-devblogs)}
+.stratum[data-s="tpt"] .sband{background:var(--s-tpt)}
+.stratum[data-s="lineage"] .sband{background:var(--s-lineage)}
+.stratum[data-s="philosophy"] .sband{background:var(--s-philosophy)}
+.stext { flex:1; }
+.stratum h3 { font-family:var(--serif); font-size:30px; font-weight:600; margin:0; letter-spacing:-.015em; }
+.ssub { font-size:13.5px; color:var(--ink2); margin:3px 0 0; }
+.stag { font-family:var(--serif); font-style:italic; font-size:15px; color:var(--ink2); margin:8px 0 0; }
+.scount { font-family:var(--mono); font-size:10px; letter-spacing:.1em; text-transform:uppercase;
+  color:var(--ink3); margin:10px 0 0; }
+.entries { border-top:2px solid var(--ink); margin-top:16px; }
+
+.more { margin-top:16px; border-top:1px solid var(--rule2); padding-top:14px; }
+.more summary { font-family:var(--mono); font-size:11px; letter-spacing:.09em; text-transform:uppercase;
+  color:var(--ink3); cursor:pointer; }
+.more summary:hover { color:var(--ink); }
+.chips { list-style:none; margin:14px 0 0; padding:0; display:flex; flex-wrap:wrap; gap:6px; }
+.chips li { font-size:12px; color:var(--ink2); border:1px solid var(--rule); border-radius:2px;
+  padding:4px 9px; background:var(--raise); }
+
+footer { margin-top:80px; padding-top:24px; border-top:1px solid var(--rule); font-family:var(--mono);
+  font-size:11px; color:var(--ink3); line-height:1.8; }
+</style>
+
+<div class="wrap">
+<div class="mast">
+  <p class="eyebrow">granular &middot; research download &middot; 6 domains</p>
+  <h1>What the sand already knows</h1>
+  <p class="lede">Ninety-eight heuristics mined from twenty years of falling-sand practice &mdash;
+  Noita&rsquo;s shipped schema, CellPond&rsquo;s instruction set, The Powder Toy&rsquo;s published
+  wiki, the devblogs of people who finished one. Rated by <em>generative power</em>: not whether the
+  idea is true, but how many downstream decisions it makes obvious. Every claim carries its source.</p>
+  <div class="stats">
+    <div class="stat"><b>98</b><span>mined</span></div>
+    <div class="stat"><b>32</b><span>full power</span></div>
+    <div class="stat"><b>42</b><span>rated 4</span></div>
+    <div class="stat"><b>6</b><span>domains</span></div>
+    <div class="stat"><b>0</b><span>GPL source read</span></div>
+  </div>
+</div>
+
+<div class="cols">
+<nav class="rail"><p>Strata</p><ul><li><a href="#todepond"><span class="dot" data-s="todepond"></span>TodePond</a></li><li><a href="#noita"><span class="dot" data-s="noita"></span>Noita</a></li><li><a href="#devblogs"><span class="dot" data-s="devblogs"></span>Devblogs</a></li><li><a href="#tpt"><span class="dot" data-s="tpt"></span>Powder Toy</a></li><li><a href="#lineage"><span class="dot" data-s="lineage"></span>Lineage</a></li><li><a href="#philosophy"><span class="dot" data-s="philosophy"></span>Philosophy</a></li></ul></nav>
+
+<main>
+<section class="band">
+  <h2>If you read six</h2>
+  <p class="bsub">The ones that reorganise everything downstream of them. One per domain.</p>
+  <div class="starters"><article class="h starter">
+<header><h4>The Dragon principle: find the instruction set before you design a single material</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Stop designing elements. Design the smallest instruction set the rule evaluator can issue, and do not proceed until it is fixed. CellPond&#x27;s breakthrough was a four-instruction VM called Dragon — check, recolor, split, merge — which are read memory, write memory, allocate memory, deallocate memory. Everything above it, including the authoring interface, fell out of that.</p>
+<p class="gen"><span class="lbl">Generates</span>Reframes &quot;element creation feels like guesswork&quot; as a symptom, not the problem: the guesswork exists because there is no fixed vocabulary an element is allowed to be built from. Granular&#x27;s equivalent is to enumerate the ops a rule may issue — probe a neighbour, swap two cells, write a cell, increment/decrement a channel, spawn, consume — and freeze that list. After it is frozen, &quot;how should fire work?&quot; stops being an open question and becomes &quot;which of these five ops, in what order, at what weights.&quot; It also decides where engineering effort goes right now (the evaluator, not the editor) and it is the same conclusion FINDINGS §6.9 reaches from the performance side: design the property-table evaluator before the fourth material, not after the twentieth.</p>
+<p class="src"><a href="https://www.youtube.com/watch?v=xWoSZCp19z4" target="_blank" rel="noopener">Lu Wilson, &quot;CellPond: Spatial programming without escape&quot;, LIVE 2023 / SPLASH 2023.</a></p>
+</article><article class="h starter">
+<header><h4>One rule, many parameter sets (the 90% rule)</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Almost the entire simulation is a single instruction — &#x27;look at these neighbour offsets in this order; move/swap into the first one you&#x27;re allowed to.&#x27; A material is not code; it is the answer to (a) which offsets do I probe, (b) in what order, (c) what am I allowed to displace. Purho: the basic sand rule &#x27;is like 95 percent of our tech&#x27;; RPS reports him saying &#x27;90% of the engine is a simple set of instructions that tells a pixel where to look to determine where to go next.&#x27;</p>
+<p class="gen"><span class="lbl">Generates</span>Kills the whole &#x27;do I write an update function for material N?&#x27; question — you never do. Fixes granular&#x27;s stated risk that branch divergence scales with material count: the propose pass evaluates ONE probe loop whose offsets/permissions come from a table lookup, so 3 materials and 30 materials cost the same instruction path. It also tells you what the property table must contain first (probe set, displacement predicate) before anything cosmetic. And it sets the bar for &#x27;is this material real?&#x27;: if you cannot express it as offsets + a displacement predicate, it is not a material, it is a subsystem.</p>
+<p class="src"><a href="https://www.youtube.com/watch?v=prXuyMCgbTc" target="_blank" rel="noopener">Petri Purho, GDC 2019 &#x27;Exploring the Tech and Design of Noita&#x27; (</a></p>
+</article><article class="h starter">
+<header><h4>The screen is the explanation</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">The product of a falling sand game is not accurate physics — it is a continuously running causal chain that a person can read off the screen without being told anything. Every rule you add is worth exactly as much as a watcher&#x27;s ability to see it fire and guess why. A rule whose effect is real but unwatchable has negative value, because it makes the rest of the screen less trustworthy.</p>
+<p class="gen"><span class="lbl">Generates</span>Settles the &#x27;how should fire work?&#x27; question: fire works however you can SEE it working — visible ignition front, visible fuel consumption, visible product (smoke/ash). Kills any mechanic whose evidence is a number. Gives an acceptance test for every material: show it to someone with no docs; if they cannot state the rule after 30 seconds of watching, the material is wrong, not the player. Makes &#x27;add a heat field&#x27; conditional on &#x27;ship a heat visualization in the same commit&#x27;. Also reframes granular&#x27;s own bug list: the 45° pyramid and the crawling water checkerboard are not cosmetic — they are the screen telling a lie about what sand and water are.</p>
+<p class="src"><a href="https://www.gamedeveloper.com/design/formal-abstract-design-tools" target="_blank" rel="noopener">Doug Church, &#x27;Formal Abstract Design Tools&#x27;, Gamasutra/Game Developer, 1999</a></p>
+</article><article class="h starter">
+<header><h4>Above One Cell Per Step, Leave the Automaton</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Do not try to make a cellular automaton go fast. When a cell needs to move faster than one cell per step — an explosion, a splash, a spray, blood, ejecta, thrown debris — remove it from the grid entirely, hand it to a tiny free-particle simulator that tracks position and velocity in continuous coordinates with gravity, march it along a Bresenham line, and the instant it hits an occupied cell put it back into the grid at the last free cell. Two simulations, one handoff, both directions.</p>
+<p class="gen"><span class="lbl">Generates</span>This is the whole answer to granular&#x27;s limitation #9 (&#x27;no ballistic motion, no acceleration, no splashes, no ejecta, no explosions&#x27;), and it is an answer that costs the conflict-resolution scheme nothing: the CA stays strictly one-cell-per-step and therefore stays mass-conserving and deterministic, while all the spectacle lives in a separate, cheap, sparse system. It makes explosions, guns, spray weapons, waterfalls hitting rock, and bodies splashing into liquid all one feature. It also tells you where determinism risk actually lives (the particle system&#x27;s float math and its re-entry tie-break), and it tells you what NOT to do — do not add sub-cell velocity to every cell in the grid as the first move.</p>
+<p class="src"><a href="https://www.youtube.com/watch?v=prXuyMCgbTc" target="_blank" rel="noopener">Petri Purho, GDC 2019</a></p>
+</article><article class="h starter">
+<header><h4>A new verb is one new column, never N-squared new cases</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Every global mechanism in TPT is implemented as exactly one generic subsystem plus exactly one per-material scalar or flag in the shared property row. Acid is a carrier element plus a &#x27;Hardness&#x27; number on every material. Fire is a carrier element plus &#x27;Flammable&#x27; plus a 3-value &#x27;Explosive&#x27; enum. Heat is a field plus &#x27;HeatConduct&#x27;. Light is a carrier plus &#x27;PhotonReflectWavelengths&#x27; plus a PHOTPASS flag. Neutrons are a carrier plus three flags (pass / absorb / penetrate). Air is a field plus four numbers (Advection: how much air moves me; AirDrag: how much I move air; AirLoss: how much I damp air; HotAir: how much I pressurise air). The mechanism is written once; the material table gains one column; every existing material gains one value.</p>
+<p class="gen"><span class="lbl">Generates</span>This is the direct answer to &#x27;what do I need to decide to add acid?&#x27; — you decide (1) how the acid carrier behaves, once, and (2) one number per existing material. Nothing else. It converts every &#x27;add a mechanic&#x27; question from an open-ended design problem into a bounded, mechanical one: name the column, name its units, fill in N values. It also gives the stopping rule for the property table: a property earns its column only if a global mechanism reads it. And it explains why 200+ elements stayed tractable — the interaction surface grows linearly in materials, not quadratically. For a GPU rule evaluator this is the same shape as &#x27;materials are data, not code&#x27;.</p>
+<p class="src"><a href="https://powdertoy.co.uk/Wiki/W/Flammability.html" target="_blank" rel="noopener">TPT wiki, &#x27;Element Properties&#x27; (canonical schema page)</a></p>
+</article><article class="h starter">
+<header><h4>Probability is the physics knob — one mechanism, not five</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Almost every material property that a designer wants to tune is the same thing underneath: the probability that a given transition fires this step. Friction / angle of repose, viscosity, flammability, corrosion rate, dissolution rate, growth rate — all of them are &#x27;this rule fires with chance p&#x27; rather than separate subsystems.</p>
+<p class="gen"><span class="lbl">Generates</span>Directly fixes granular&#x27;s FINDINGS.md §5 item 8 (&#x27;repose angle is exactly 45°, piles read as machined pyramids&#x27;). Devlin &amp; Schuster&#x27;s result is that you get realistic repose by making *only* the vertically-stacked toppling transitions probabilistic while the free-fall transitions stay deterministic — so a single p per material buys you the whole spectrum from 45° machined pyramid down to a shallow, natural-looking heap. More broadly it means your material table needs one probability column per stencil cell and one per reaction row, and nothing else stochastic anywhere. It also tells you that determinism is preserved: p is consumed via a seeded hash on (cell, step), so &#x27;probabilistic&#x27; and &#x27;bit-reproducible&#x27; are not in tension, which matters enormously for granular&#x27;s shared-saves goal.</p>
+<p class="src"><a href="https://arxiv.org/abs/2008.06341" target="_blank" rel="noopener">Jonathan Devlin &amp; Micah D. Schuster, &#x27;Probabilistic Cellular Automata for Granular Media in Video Games&#x27;, The </a></p>
+</article></div>
+</section>
+
+<section class="stratum" id="todepond" data-s="todepond">
+<div class="shead">
+<div class="sband" aria-hidden="true"></div>
+<div class="stext">
+<h3>TodePond</h3>
+<p class="ssub">Lu Wilson &mdash; CellPond, SpaceTode, SandPond</p>
+<p class="stag">The substrate: what a rule is allowed to be</p>
+<p class="scount">17 mined &middot; 5 at full power</p>
+</div>
+</div>
+<div class="entries"><article class="h">
+<header><h4>The Dragon principle: find the instruction set before you design a single material</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Stop designing elements. Design the smallest instruction set the rule evaluator can issue, and do not proceed until it is fixed. CellPond&#x27;s breakthrough was a four-instruction VM called Dragon — check, recolor, split, merge — which are read memory, write memory, allocate memory, deallocate memory. Everything above it, including the authoring interface, fell out of that.</p>
+<p class="gen"><span class="lbl">Generates</span>Reframes &quot;element creation feels like guesswork&quot; as a symptom, not the problem: the guesswork exists because there is no fixed vocabulary an element is allowed to be built from. Granular&#x27;s equivalent is to enumerate the ops a rule may issue — probe a neighbour, swap two cells, write a cell, increment/decrement a channel, spawn, consume — and freeze that list. After it is frozen, &quot;how should fire work?&quot; stops being an open question and becomes &quot;which of these five ops, in what order, at what weights.&quot; It also decides where engineering effort goes right now (the evaluator, not the editor) and it is the same conclusion FINDINGS §6.9 reaches from the performance side: design the property-table evaluator before the fourth material, not after the twentieth.</p>
+<p class="src"><a href="https://www.youtube.com/watch?v=xWoSZCp19z4" target="_blank" rel="noopener">Lu Wilson, &quot;CellPond: Spatial programming without escape&quot;, LIVE 2023 / SPLASH 2023.</a></p>
+</article><article class="h">
+<header><h4>Conservation: a movement rule transports the value, it never names the material</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">When a rule matches, the cells on the right-hand side copy what was actually on the grid on the left-hand side, rather than writing a fresh authored value. Green falls as green; blue falls as blue. Because the rule never names a material, one rule serves every material in its class.</p>
+<p class="gen"><span class="lbl">Generates</span>This is the direct kill for &quot;195 hand-written update functions&quot; and for granular&#x27;s stated divergence risk. State it as an invariant: a movement rule may not mention a material ID and may not author a byte value — it may only match a predicate over property space (denser-than, mobile, passable) and permute existing bytes. Adding oil or acid then costs one row in the property table and zero new rules. It also makes granular&#x27;s existing per-(material,tint) byte-multiset conservation check the exactly-right machine-checkable form of this invariant — that test already in the harness is the enforcement mechanism for the design principle. And it explains why the falling-sand gravity rule, the buoyancy rule, and the density-inversion rule are all one rule.</p>
+<p class="src"><a href="https://youtu.be/sQYUQNozljo" target="_blank" rel="noopener">Lu Wilson, CellPond talk (LIVE 2023): &quot;this is sand or water or rock — we&#x27;re making different things act the s</a></p>
+</article><article class="h">
+<header><h4>Every write needs a named source, chosen from exactly three options in a fixed priority order</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">&quot;Every cell write needs to have a source. A source means: where is this colour coming from?&quot; CellPond resolves it in a strict order — (1) an explicit author-declared binding (&quot;stamping&quot;: these two cells have the same source), (2) structural pattern-match correspondence between LHS and RHS, (3) give up and synthesise a value from the allowed range. Stamping is precisely the explicit override of conservation.</p>
+<p class="gen"><span class="lbl">Generates</span>Turns every element-authoring decision into one repeated question with only three legal answers, asked once per output cell of every rule. Wood burns to ash: does the ash tint come from the wood (stamp), from the fire (stamp elsewhere), or fresh? Acid eats metal: the acid cell sources from itself minus one strength unit. Steam condenses: the water sources from the steam. This is the single most direct antidote to &quot;a hundred arbitrary decisions&quot; — the decisions do not go away, but each becomes a three-way choice with a default, instead of an open field. Critically for granular it also localises non-determinism: only case (3) may consult the tie-break hash, so the determinism argument and the material grammar stop fighting each other. It also predicts where the &quot;perfect symmetric crystal&quot; look comes from — piles read as machined precisely because conserved per-grain variation is being discarded instead of transported.</p>
+<p class="src"><a href="https://www.todepond.com/wikiblogarden/cellpond/the-weirdest-thing/" target="_blank" rel="noopener">Lu Wilson, &quot;The weirdest thing about cellpond&quot;</a></p>
+</article><article class="h">
+<header><h4>Combinatorial explosion is the disease; symmetry operators and set-valued matching are the cure</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Rule-authoring systems die of two explosions: direction/orientation variants of the same rule, and per-material duplicates of the same rule. Attack both at the language level. CellPond gives a mirror/rotate operator applied to a whole rule, and set-valued cells — a range of values, a join (&quot;blue or green&quot;), or a dropped channel meaning wildcard. SpaceTode names the symmetry groups explicitly: any(x), for(xy), all(xyz.directions), plus .rotations, .shifts, .swaps, and pov(top/left/...).</p>
+<p class="gen"><span class="lbl">Generates</span>Two hard authoring rules from day one. (1) Never write the mirrored variant of a rule; author one and declare its symmetry group — this collapses the rule count by 2×/4×/8× and, in granular specifically, is exactly where the tie-break entropy belongs, so the symmetry declaration becomes the knob that turns 45° machined pyramids into something with a real angle of repose. (2) Never write per-material duplicates; author over sets, so &quot;add a material&quot; is O(1) table rows rather than O(rules). Together they answer &quot;what do I need to decide to add acid?&quot; as: which sets does it join, which sets does it dissolve, what symmetry do its rules have.</p>
+<p class="src"><a href="https://todepond.gitbook.io/spacetode/" target="_blank" rel="noopener">Diagnosis: CellPond talk, the Stagecast/trains story — &quot;you have to make lots and lots and lots of rules to ma</a></p>
+</article><article class="h">
+<header><h4>Fix a corpus of behaviours that MUST be expressible, and refuse to write code until the primitives cover all of it</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Wilson&#x27;s actual method for discovering CellPond&#x27;s primitives: set an unmovable target — every element ever built in the predecessor system must be expressible in the new one — and iterate on the design, without writing code, until the primitive set covers 100% of it. No partial credit.</p>
+<p class="gen"><span class="lbl">Generates</span>This is the concrete, immediately-actionable escape from the owner&#x27;s current position. Before touching the evaluator, write the corpus: 20–30 named behaviours in plain English (sand piles at a real angle, water levels and quiesces, fire spreads to flammable neighbours and dies out, acid consumes metal and is consumed, oil floats on water and burns, steam rises and condenses on cold, plant grows toward light with a finite budget, ice melts near heat, explosion throws material ballistically). Then every candidate primitive is judged by &quot;which corpus entries does this unlock&quot;, not by taste, and the grammar has a definition of done. It also becomes the regression suite, and it front-loads the discovery that some behaviours (ballistic motion, chained falls) constrain the update scheme — which granular already learned the expensive way with Margolus.</p>
+<p class="src">Lu Wilson, Q&amp;A after the CellPond talk (LIVE 2023): &quot;cellpond had extremely strict goals... the goal of cellpo</p>
+</article></div>
+<details class="more"><summary>4 more rated 4 of 5</summary><ul class="chips"><li>Do not force an origin — author the relation, let the compiler emit the direction-resolved rules</li><li>Count the escape hatches — zero is the target, and the metric is also a performance metric</li><li>All state must be visible in the cell — no hidden stack, heap, or register</li><li>Materials are named regions of a value space, not members of an enum</li></ul></details>
+</section><section class="stratum" id="noita" data-s="noita">
+<div class="shead">
+<div class="sband" aria-hidden="true"></div>
+<div class="stext">
+<h3>Noita</h3>
+<p class="ssub">Nolla Games &mdash; GDC 2019, modding schema, interviews</p>
+<p class="stag">The shipped answer at scale</p>
+<p class="scount">16 mined &middot; 7 at full power</p>
+</div>
+</div>
+<div class="entries"><article class="h">
+<header><h4>One rule, many parameter sets (the 90% rule)</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Almost the entire simulation is a single instruction — &#x27;look at these neighbour offsets in this order; move/swap into the first one you&#x27;re allowed to.&#x27; A material is not code; it is the answer to (a) which offsets do I probe, (b) in what order, (c) what am I allowed to displace. Purho: the basic sand rule &#x27;is like 95 percent of our tech&#x27;; RPS reports him saying &#x27;90% of the engine is a simple set of instructions that tells a pixel where to look to determine where to go next.&#x27;</p>
+<p class="gen"><span class="lbl">Generates</span>Kills the whole &#x27;do I write an update function for material N?&#x27; question — you never do. Fixes granular&#x27;s stated risk that branch divergence scales with material count: the propose pass evaluates ONE probe loop whose offsets/permissions come from a table lookup, so 3 materials and 30 materials cost the same instruction path. It also tells you what the property table must contain first (probe set, displacement predicate) before anything cosmetic. And it sets the bar for &#x27;is this material real?&#x27;: if you cannot express it as offsets + a displacement predicate, it is not a material, it is a subsystem.</p>
+<p class="src"><a href="https://www.youtube.com/watch?v=prXuyMCgbTc" target="_blank" rel="noopener">Petri Purho, GDC 2019 &#x27;Exploring the Tech and Design of Noita&#x27; (</a></p>
+</article><article class="h">
+<header><h4>Three motion classes, not a material taxonomy</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Noita&#x27;s material schema has exactly four cell_types — solid, liquid, fire, gas — and &#x27;solid&#x27; does not mean terrain. Solid means &#x27;hand this to Box2D as a rigid body.&#x27; Terrain, sand, powder and water are ALL cell_type=&quot;liquid&quot;, separated only by the booleans liquid_sand (can be stood on, piles instead of levelling) and liquid_static (never flows, stays where placed). So the falling-sand simulator proper has three motion behaviours — powder, liquid, gas — and static ground is the degenerate case of powder.</p>
+<p class="gen"><span class="lbl">Generates</span>Answers &#x27;is this a new material or a new behaviour?&#x27; mechanically: if it moves via an existing probe pattern, it is DATA (one table row), and you add it in a minute. Only invent a new motion class when you need a genuinely new probe topology. It also means granular gets its &#x27;WALL&#x27; material for free — wall is not a special case in the kernel, it is sand with the static flag — which removes a whole branch from the rule evaluator. And it warns you that the expensive decision is the cell_type count (each one is real kernel divergence), not the material count (free).</p>
+<p class="src"><a href="https://noita.wiki.gg/wiki/Modding:_Making_a_custom_material" target="_blank" rel="noopener">Noita modding documentation, &#x27;Modding: Making a custom material&#x27; (</a></p>
+</article><article class="h">
+<header><h4>Interactions live in a reaction table, never in the material</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Material properties describe how a cell MOVES. A separate flat table describes how cells TRANSFORM: a Reaction row is {input_cell1, input_cell2, (input_cell3), output_cell1, output_cell2, (output_cell3), probability, direction, blob_radius, convert_all}. Acid eating rock, lava melting steel, steam condensing, water freezing, Midas gilding everything — all are rows in that one table, evaluated on contact.</p>
+<p class="gen"><span class="lbl">Generates</span>Answers &#x27;what do I need to decide to add acid?&#x27; exhaustively and finitely: cell_type + density + a handful of reaction rows. Nothing else. It makes the entire creative surface of the game data-editable without touching a kernel — which is what turns material design from programming into authoring, and is the precondition for tuning by iteration. For granular specifically: the reaction pass is a second, cheap, table-driven kernel over 2-cell neighbourhoods, and it must be designed as its own pass with its own conservation argument, not smuggled into the movement rule.</p>
+<p class="src"><a href="https://noita.wiki.gg/wiki/Documentation:_Reaction" target="_blank" rel="noopener">Noita modding docs, &#x27;Documentation: Reaction&#x27; (</a></p>
+</article><article class="h">
+<header><h4>Author reactions over tags, not over pairs</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Reaction inputs and outputs may be material tags rather than material names, and the output can be computed from the input name. One published example: input [meltable] + [lava] → output &lt;same&gt;_molten + [lava]. So a single authored row melts every meltable material in the game, and a single [corrodible] tag decides everything acid can eat. Material-to-material pair rules are the exception, not the rule.</p>
+<p class="gen"><span class="lbl">Generates</span>This is the answer to &#x27;how does a large material count not collapse into unmanageable special cases.&#x27; N materials give N² potential pairs; N tags over M tag-classes gives you a table you can hold in your head. It generates a concrete authoring discipline: (1) before adding a material, ask which existing tag-classes it joins; (2) adopt naming conventions (_molten, _wet, _frozen, _static) so one rule can name its own output; (3) budget your design attention on the ~20 tags, not the ~400 materials. For granular it means the reaction table is indexed by tag bitmask, not by material-pair, which also keeps the GPU-side lookup small enough to live in constant memory.</p>
+<p class="src"><a href="https://noita.wiki.gg/wiki/Modding:_Making_a_custom_material" target="_blank" rel="noopener">Noita modding docs (</a></p>
+</article><article class="h">
+<header><h4>Phase change is a pointer, not a temperature field</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Noita&#x27;s material schema expresses state change as per-material destination pointers with a probability, not as a continuous per-cell temperature solve: cold_freezes_to_material + cold_freezes_chance_rev, warmth_melts_to_material + warmth_melts_chance_rev, on_fire_convert_to_material, solid_break_to_type, convert_to_box2d_material. Fire is its own cell_type that spreads by probing a random neighbour and asking &#x27;are you burnable?&#x27;, with fire_hp as the fuel budget, requires_oxygen deciding whether only exposed faces burn, and generates_flames/generates_smoke as outputs.</p>
+<p class="gen"><span class="lbl">Generates</span>This is the single biggest cost-avoidance decision available to granular. It says: do NOT build a heat diffusion field. Model thermodynamics as a directed graph over material IDs whose edges are triggered by contact with a tag-class and fired by a probability. That removes a second full-grid scalar (halving traffic for a bandwidth-bound kernel), removes a global/multi-pass solve, and keeps the whole thing inside the existing local reaction pass. It also fully answers &#x27;how should fire work?&#x27; with no new principles: fire is a cell_type whose probe is &#x27;pick a random neighbour, if it is [burnable] convert it to fire, decrement my fuel, emit smoke.&#x27; Ice, steam, lava, molten metals, and burning wood all fall out of the same three fields.</p>
+<p class="src"><a href="https://noita.wiki.gg/wiki/Modding:_Making_a_custom_material" target="_blank" rel="noopener">Property list and CellData defaults at</a></p>
+</article><article class="h">
+<header><h4>Simulate what the player must pay attention to; everything else is a special effect</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Purho on the god-game prototype where you spammed lightning as an invulnerable deity: &#x27;the physics simulation turned into sort of a visual effect for you instead of being a thing that you had to pay attention to.&#x27; And on the slow ambient systems they DID build — grass growing on soil, moss on rock, water freezing, snow melting, corpses decomposing — &#x27;They&#x27;re all really cool, but when you&#x27;re playing the game you rarely notice them. So we haven&#x27;t really spent too much time on adding stuff like that into the game.&#x27; The fix that made the physics matter was making the world lethal and the run permadeath: &#x27;the physics are there out to kill you.&#x27;</p>
+<p class="gen"><span class="lbl">Generates</span>This is the test for &#x27;which materials are FUN versus merely simulated&#x27;, and it is brutally simple: can this material kill you, block you, or open a path for you? If yes, it earns tuning time, readability work, and a place in the reaction table. If no, it is decoration — give it the cheapest possible implementation and never tune it again. It kills entire categories of plausible-sounding work (weathering, erosion, realistic humidity, ecosystem simulation) before you start them. It also implies the material catalogue should be built outward from the hazard set, not from a periodic table.</p>
+<p class="src"><a href="https://www.youtube.com/watch?v=prXuyMCgbTc" target="_blank" rel="noopener">Petri Purho, GDC 2019 (</a></p>
+</article><article class="h">
+<header><h4>Cells with velocity, plus a particle system that rides on top</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Noita&#x27;s cell is not one byte of material ID. Purho: &#x27;we have a data structure... instead of using a color there&#x27;s a lot more data in there for every pixel — it keeps the velocity of things in there and the type of the material... so the pixel can move more than one pixel per frame.&#x27; On top of that, a cell can be lifted OUT of the grid entirely into a separate ballistic particle system that tracks velocity and gravity, flown until it hits something, and then re-inserted into the grid. Purho invented this for Bloody Zombies in 2007–08 to make blood splash instead of blob, and says &#x27;we&#x27;re using this technique still to this day in Noita.&#x27; The same mechanism absorbs the conflict when a rigid body moves into an occupied cell: eject the cell as a particle and throw it into the air.</p>
+<p class="gen"><span class="lbl">Generates</span>Directly answers granular&#x27;s own listed dead end — &#x27;no ballistic motion, no acceleration, no splashes, no ejecta, no explosions, no thrown material, everything falls at the same terminal velocity.&#x27; The heuristic says: do not try to fix that inside the cellular rule. Add a small, unordered, GPU-friendly particle buffer with real velocities plus an eject step and a re-insert step. That one subsystem buys splashes, blood, sparks, explosion ejecta, thrown material and rigid-body displacement at once, without touching the conflict-resolution scheme or the determinism argument for the grid (particle re-insertion needs its own stable tie-break, which is a much smaller problem than making the grid ballistic). It also warns that a 1-byte cell is a decision with consequences: Noita paid for a fatter cell to get sub-frame speeds.</p>
+<p class="src"><a href="https://www.youtube.com/watch?v=prXuyMCgbTc" target="_blank" rel="noopener">Petri Purho, GDC 2019 (</a></p>
+</article></div>
+<details class="more"><summary>8 more rated 4 of 5</summary><ul class="chips"><li>Materials are cheap because they inherit</li><li>Probability is the tuning knob of first resort</li><li>Emergence comes in two colours</li><li>Anchor points: the load-bearing interactions must be deterministic</li><li>A communicated system beats an implemented one</li><li>Author composable primitives, not interactions</li><li>Destructibility is a categorical gate plus an energy budget</li><li>Bulk collapse is promoted, not simulated</li></ul></details>
+</section><section class="stratum" id="devblogs" data-s="devblogs">
+<div class="shead">
+<div class="sband" aria-hidden="true"></div>
+<div class="stext">
+<h3>Devblogs</h3>
+<p class="ssub">Sandspiel, Sandboxels, jason.today, Devlin &amp; Schuster</p>
+<p class="stag">People who built one and wrote it down</p>
+<p class="scount">17 mined &middot; 5 at full power</p>
+</div>
+</div>
+<div class="entries"><article class="h">
+<header><h4>Elements are nouns; the game is the interaction table</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">A material&#x27;s own behaviour should be nearly trivial. All of the interesting content of a falling sand game lives in the pairwise interactions between materials, so an element earns its slot by how many new interactions it creates with materials that already exist — not by what it is in isolation.</p>
+<p class="gen"><span class="lbl">Generates</span>Reframes the entire &#x27;what do I add next&#x27; question. You stop budgeting elements and start budgeting interactions: adding element N is justified iff it produces k meaningful new pairs with the existing N-1. It kills the &#x27;fifty elements, each with a bespoke gimmick&#x27; failure mode that Bittker&#x27;s own first attempt collapsed under. It tells you that 20 well-connected materials beat 195 disconnected ones (which is already granular&#x27;s stated design commitment — this is the published justification for it). It also gives you an acceptance test for a proposed element: name three existing materials it changes the behaviour of. If you can&#x27;t, don&#x27;t add it. And it tells you the reaction table, not the element list, is the artifact you should be designing and reviewing.</p>
+<p class="src"><a href="https://maxbittker.com/making-sandspiel/" target="_blank" rel="noopener">Max Bittker, &#x27;Making Sandspiel&#x27; (2019)</a></p>
+</article><article class="h">
+<header><h4>Three verbs: swap, copy, change</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Every element behaviour in a falling sand game decomposes into exactly three primitive actions on the grid: SWAP (exchange with a neighbour — moves matter, conserves mass), COPY (write myself into a neighbour — creates matter, growth/spread), and CHANGE (rewrite a cell&#x27;s type in place — transmutes matter, conserves cell count). Plus a small predicate vocabulary: is-cell-of-type, am-I-touching, how-many-am-I-touching, compare, and chance.</p>
+<p class="gen"><span class="lbl">Generates</span>This is the answer to &#x27;what is the minimum element schema&#x27;. It makes the kernel&#x27;s action encoding obvious: your propose/commit intent word needs three opcodes, not one. Fire = CHANGE(self→fire) gated on touching + CHANGE(fuel→fire) with chance + CHANGE(self→smoke) on fuel exhaustion. Plant/fungus = COPY with chance gated on touching water. Acid = CHANGE(neighbour→empty) + CHANGE(self→empty) with chance. Sand = SWAP down, SWAP down-diagonal. Nothing in the genre needs a fourth verb. It also tells you which verbs break your conservation invariant: SWAP is free (granular&#x27;s mass proof survives it), COPY and CHANGE are the two places you must argue conservation explicitly, which is exactly where to put the verification effort.</p>
+<p class="src"><a href="https://github.com/MaxBittker/sandspiel-studio/blob/main/docs/blocks.md" target="_blank" rel="noopener">Sandspiel Studio block reference (MIT licensed), Max Bittker &amp; Lu Wilson</a></p>
+</article><article class="h">
+<header><h4>Movement is a prioritised 3×3 stencil with per-direction probability</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Do not write per-material movement code. Represent a material&#x27;s movement as a 3×3 stencil over its Moore neighbourhood where each of the 8 cells is marked as first-choice (M1), fallback (M2), or nothing (XX), optionally with a per-cell probability. Every state of matter is one stencil: wall = all XX; sturdy powder = M1 down only; powder = M1 down, M2 down-left/down-right; liquid = powder plus M2 left/right; gas = M1 up/left/right plus M2 diagonals.</p>
+<p class="gen"><span class="lbl">Generates</span>This is the concrete data-driven kernel granular&#x27;s README already commits to, spelled out. It collapses &#x27;how should material X move?&#x27; from an open design question into filling in nine cells. It removes SIMD branch divergence at the root: one evaluator walks a stencil, materials differ only in the stencil bytes, so a tile holding ten materials runs one code path instead of ten (directly attacking the FINDINGS.md §7 worry that the 2.22 ms figure won&#x27;t survive to 20 materials). The per-cell probability field is the same knob that gives you angle of repose, viscosity and &#x27;sticky&#x27; powders for free (see the probabilistic-transition heuristic). And it makes new materials authorable by a designer rather than a shader programmer — which is the precondition for ever shipping an in-game element editor.</p>
+<p class="src"><a href="https://sandboxels.wiki.gg/wiki/Modding/Basic_behaviors" target="_blank" rel="noopener">Sandboxels modding documentation (published wiki, not source)</a></p>
+</article><article class="h">
+<header><h4>Contact is a failed move — host reactions on the movement system</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Do not add a separate adjacency-scan pass for chemistry. A reaction is what happens when material A attempts to move into a cell occupied by material B and is blocked. Key the reaction table on the ordered pair (mover, blocker) and evaluate it at exactly the moment the move is rejected.</p>
+<p class="gen"><span class="lbl">Generates</span>For granular specifically this is the highest-leverage architectural claim in the report, because the propose pass *already computes* every blocked proposal. Reactions become a table lookup on data you are already holding, not a second grid traversal — no extra bandwidth on a bandwidth-bound kernel, no extra dispatch. It also makes reaction directionality free and meaningful (acid falling into metal ≠ metal falling into acid), which the Sandboxels schema exposes as a `oneway` flag. It answers &#x27;what do I need to decide to add acid?&#x27; completely: a stencil, a density, and a set of (acid, X) → (product1, product2, chance) rows. And it explains why the reaction table wants the same qualifier columns as the movement rules: chance, tempMin/tempMax, burning-state, charged-state.</p>
+<p class="src"><a href="https://sandboxels.wiki.gg/wiki/Modding/Reactions" target="_blank" rel="noopener">Sandboxels modding documentation, Reactions chapter</a></p>
+</article><article class="h">
+<header><h4>Probability is the physics knob — one mechanism, not five</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Almost every material property that a designer wants to tune is the same thing underneath: the probability that a given transition fires this step. Friction / angle of repose, viscosity, flammability, corrosion rate, dissolution rate, growth rate — all of them are &#x27;this rule fires with chance p&#x27; rather than separate subsystems.</p>
+<p class="gen"><span class="lbl">Generates</span>Directly fixes granular&#x27;s FINDINGS.md §5 item 8 (&#x27;repose angle is exactly 45°, piles read as machined pyramids&#x27;). Devlin &amp; Schuster&#x27;s result is that you get realistic repose by making *only* the vertically-stacked toppling transitions probabilistic while the free-fall transitions stay deterministic — so a single p per material buys you the whole spectrum from 45° machined pyramid down to a shallow, natural-looking heap. More broadly it means your material table needs one probability column per stencil cell and one per reaction row, and nothing else stochastic anywhere. It also tells you that determinism is preserved: p is consumed via a seeded hash on (cell, step), so &#x27;probabilistic&#x27; and &#x27;bit-reproducible&#x27; are not in tension, which matters enormously for granular&#x27;s shared-saves goal.</p>
+<p class="src"><a href="https://arxiv.org/abs/2008.06341" target="_blank" rel="noopener">Jonathan Devlin &amp; Micah D. Schuster, &#x27;Probabilistic Cellular Automata for Granular Media in Video Games&#x27;, The </a></p>
+</article></div>
+<details class="more"><summary>6 more rated 4 of 5</summary><ul class="chips"><li>Density + state-of-matter gives you buoyancy for free</li><li>Give the engine the hard parts; give the element only relative reads and writes</li><li>Four bytes per cell, and most of them are for looks</li><li>Symmetry is an operator, not repeated code</li><li>Directional bias is the genre&#x27;s signature bug — alternate or randomise every ordering</li><li>Fire is a four-field state machine, not an element</li></ul></details>
+</section><section class="stratum" id="tpt" data-s="tpt">
+<div class="shead">
+<div class="sband" aria-hidden="true"></div>
+<div class="stext">
+<h3>Powder Toy</h3>
+<p class="ssub">Published wiki, forums, community guides &mdash; no source read</p>
+<p class="stag">Twenty years of accreted schema</p>
+<p class="scount">14 mined &middot; 4 at full power</p>
+</div>
+</div>
+<div class="entries"><article class="h">
+<header><h4>Elements are functional roles, not substances</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">An element is defined by the job it does inside the machine-building space, not by the real-world material it is named after. The name is a mnemonic handle so players can remember the role; it carries no obligation of fidelity. Write the one-line role BEFORE any properties: &#x27;X converts field A into field B&#x27;, &#x27;X is the thing that contains Y&#x27;, &#x27;X is the barrier Z cannot cross&#x27;. If you cannot write that line, there is no element.</p>
+<p class="gen"><span class="lbl">Generates</span>(a) Kills the entire class of &#x27;is this realistic?&#x27; arguments, which is where tuning-by-guesswork comes from. (b) Answers &#x27;do I need iron AND copper AND steel?&#x27; — no, you need one conductor role. (c) Gives every property value a criterion: the number is right when it makes the role work, wrong when it doesn&#x27;t; there is no other appeal. (d) Tells you when to reject a proposal instantly: no distinct role = no element. (e) Turns naming into a free, late decision instead of a constraint.</p>
+<p class="src"><a href="https://powdertoy.co.uk/Discussions/Thread/View.html?Post=276644" target="_blank" rel="noopener">minecraft-physics, TPT forum thread &#x27;Realism&#x27;, 31 Oct 2014</a></p>
+</article><article class="h">
+<header><h4>A new verb is one new column, never N-squared new cases</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Every global mechanism in TPT is implemented as exactly one generic subsystem plus exactly one per-material scalar or flag in the shared property row. Acid is a carrier element plus a &#x27;Hardness&#x27; number on every material. Fire is a carrier element plus &#x27;Flammable&#x27; plus a 3-value &#x27;Explosive&#x27; enum. Heat is a field plus &#x27;HeatConduct&#x27;. Light is a carrier plus &#x27;PhotonReflectWavelengths&#x27; plus a PHOTPASS flag. Neutrons are a carrier plus three flags (pass / absorb / penetrate). Air is a field plus four numbers (Advection: how much air moves me; AirDrag: how much I move air; AirLoss: how much I damp air; HotAir: how much I pressurise air). The mechanism is written once; the material table gains one column; every existing material gains one value.</p>
+<p class="gen"><span class="lbl">Generates</span>This is the direct answer to &#x27;what do I need to decide to add acid?&#x27; — you decide (1) how the acid carrier behaves, once, and (2) one number per existing material. Nothing else. It converts every &#x27;add a mechanic&#x27; question from an open-ended design problem into a bounded, mechanical one: name the column, name its units, fill in N values. It also gives the stopping rule for the property table: a property earns its column only if a global mechanism reads it. And it explains why 200+ elements stayed tractable — the interaction surface grows linearly in materials, not quadratically. For a GPU rule evaluator this is the same shape as &#x27;materials are data, not code&#x27;.</p>
+<p class="src"><a href="https://powdertoy.co.uk/Wiki/W/Flammability.html" target="_blank" rel="noopener">TPT wiki, &#x27;Element Properties&#x27; (canonical schema page)</a></p>
+</article><article class="h">
+<header><h4>Four doors: every material declares its escapes in field-space</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Every material carries up to four transition thresholds — low temperature, high temperature, low pressure, high pressure — and each threshold names the element to become. Thresholds may be explicitly disabled. That is the entire phase-transition system: no per-material melting code exists. The consequence is that the material set is a directed graph whose nodes are materials and whose edges are labelled with a field and a threshold, laid out over a two-dimensional (temperature, pressure) plane.</p>
+<p class="gen"><span class="lbl">Generates</span>Makes &#x27;how do I do ice/water/steam?&#x27; a three-row table entry with zero code. Gives you sublimation, condensation, boiling, freezing, pressure-liquefaction and pressure-shattering from the same four slots. Supplies a mandatory checklist question for every new material — &#x27;what are its four doors, and where does each lead?&#x27; — which is precisely the kind of question that replaces guesswork. Makes the whole catalogue auditable as a picture: plot every material on a (T,P) plane and dead ends, unreachable materials and one-way traps become visible. Also generates the composition rule with the pressure field: because both fields gate the same table, pressure automatically shifts effective boiling points, so &#x27;water boils in a vacuum&#x27; is emergent rather than authored.</p>
+<p class="src"><a href="https://powdertoy.co.uk/Wiki/W/Flammability.html" target="_blank" rel="noopener">TPT wiki, &#x27;Element Properties&#x27;</a></p>
+</article><article class="h">
+<header><h4>Four generic scalar slots per particle, and one of them is a pointer to another element</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Particles carry a small fixed set of general-purpose registers — life, tmp, tmp2 (plus rarely-used tmp3/tmp4) — whose meaning is redefined per element, and one distinguished slot, ctype, which by convention holds ANOTHER ELEMENT&#x27;S IDENTITY. ctype consistently means &#x27;the element I refer to&#x27;: what LAVA freezes into, what ICE melts into, what a CLONE emits, what a CONVERTER converts to, what a VOID selectively eats, what a SPARK is riding on, what element a beam emitter fires. Because ctype makes elements first-class data, a single generic element becomes hundreds of distinct machines depending on its parameter.</p>
+<p class="gen"><span class="lbl">Generates</span>Removes the pressure to add a per-element field to the cell format every time you want state — you add ~4 anonymous slots once and document a meaning per element. Then, crucially, it generates the entire &#x27;generic machine&#x27; family for free: once elements are addressable values, you get clone, converter, filter, selective void, particle emitter, and the sensor/actuator bus, all as ONE mechanism (parameterised by ctype) rather than as dozens of hand-written elements. It also tells you where your combinatorial depth will actually come from: not from the number of materials, but from the number of elements that take a material as a parameter. And it warns you what the save format must carry: any slot a player can set is a slot a save must persist.</p>
+<p class="src"><a href="https://powdertoy.co.uk/Wiki/W/Using_the_console.html" target="_blank" rel="noopener">TPT wiki, &#x27;Using the console&#x27; (particle property reference)</a></p>
+</article></div>
+<details class="more"><summary>7 more rated 4 of 5</summary><ul class="chips"><li>Every field owes you a source, a sensor, and a blocker</li><li>Walls are a permeability bit-vector, not a material</li><li>Compose before you add: the existing-parts gate</li><li>Reject the type-masked copy</li><li>Uses, not existence, earn the slot; and ship materials in interacting groups</li><li>Reactions have one fixed schema, and the probability and delta slots are what make them feel alive</li><li>Update order is content: own it or hide it</li></ul></details>
+</section><section class="stratum" id="lineage" data-s="lineage">
+<div class="shead">
+<div class="sband" aria-hidden="true"></div>
+<div class="stext">
+<h3>Lineage</h3>
+<p class="ssub">Falling Sand Game 2005 &rarr; Powder Game &rarr; TPT &rarr; Sandspiel &rarr; Noita</p>
+<p class="stag">The problems the genre keeps rediscovering</p>
+<p class="scount">19 mined &middot; 6 at full power</p>
+</div>
+</div>
+<div class="entries"><article class="h">
+<header><h4>One Movement Ladder, Materials Are Rows</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">There is exactly one movement rule in a falling-sand game: an ordered preference list of relative offsets, tried in order, first legal one wins. Sand = [down, down-left/right]. Water = sand&#x27;s list + [left/right × dispersion]. Gas = water&#x27;s list with the vertical sign flipped. Fire, lava, acid, oil, smoke, steam are all the same ladder with different entries. A material is therefore not a function — it is a row: (direction set, density, dispersion distance, plus reaction/thermal columns). Do not write a second movement rule; extend the ladder.</p>
+<p class="gen"><span class="lbl">Generates</span>Answers &#x27;how should X move?&#x27; for every future material without inventing anything: pick the ladder shape (powder / liquid / gas / static) and fill three numbers. It settles granular&#x27;s stated design commitment (property table vs. 195 update functions) with evidence rather than taste, and it tells you the evaluator&#x27;s shape: a per-material offset list + a per-material legality predicate, evaluated identically for every cell. It also predicts what will NOT fit the ladder (electricity, growth, rigid bodies) and therefore what needs its own pass.</p>
+<p class="src"><a href="https://www.youtube.com/watch?v=prXuyMCgbTc" target="_blank" rel="noopener">Petri Purho, &#x27;Exploring the Tech and Design of Noita&#x27;, GDC 2019</a></p>
+</article><article class="h">
+<header><h4>Above One Cell Per Step, Leave the Automaton</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Do not try to make a cellular automaton go fast. When a cell needs to move faster than one cell per step — an explosion, a splash, a spray, blood, ejecta, thrown debris — remove it from the grid entirely, hand it to a tiny free-particle simulator that tracks position and velocity in continuous coordinates with gravity, march it along a Bresenham line, and the instant it hits an occupied cell put it back into the grid at the last free cell. Two simulations, one handoff, both directions.</p>
+<p class="gen"><span class="lbl">Generates</span>This is the whole answer to granular&#x27;s limitation #9 (&#x27;no ballistic motion, no acceleration, no splashes, no ejecta, no explosions&#x27;), and it is an answer that costs the conflict-resolution scheme nothing: the CA stays strictly one-cell-per-step and therefore stays mass-conserving and deterministic, while all the spectacle lives in a separate, cheap, sparse system. It makes explosions, guns, spray weapons, waterfalls hitting rock, and bodies splashing into liquid all one feature. It also tells you where determinism risk actually lives (the particle system&#x27;s float math and its re-entry tie-break), and it tells you what NOT to do — do not add sub-cell velocity to every cell in the grid as the first move.</p>
+<p class="src"><a href="https://www.youtube.com/watch?v=prXuyMCgbTc" target="_blank" rel="noopener">Petri Purho, GDC 2019</a></p>
+</article><article class="h">
+<header><h4>Two Spare Registers Per Cell</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">A cell is not a material ID. The minimum viable cell is {material, general-purpose register A, general-purpose register B, bookkeeping bits}, packed to a power of two so it doubles as a GPU texture. Register A is initialised random (it pays for itself immediately as per-pixel colour grain), register B is initialised zero. Each material interprets them however it likes; most materials ignore them. Do not design the material catalogue before you have decided this, because almost every interesting behaviour in the genre is a register in disguise.</p>
+<p class="gen"><span class="lbl">Generates</span>This single decision unlocks, from one budget: fire&#x27;s remaining fuel, burn timer, ember heat, plant/flower variant colour, per-cell colour variation, the free-falling/settled flag, the last-spread-direction memory that stops liquids flip-flopping, sub-cell velocity for kinetic cells, charge, stain, and the per-grain friction roll. Every one of granular&#x27;s confirmed defects that is currently &#x27;unfixable&#x27; — no velocity, no repose control, no heat, no settle flag, water never quiescing — is unfixable *because the cell format is one byte with no room*. It also settles the format question by construction: 4 bytes/cell is a valid RGBA texture, which is what makes zero-copy rendering possible. The honest cost, which granular&#x27;s own numbers price: at 4096² that is 67 MB instead of 16.8 MB, and since Margolus is measured at 92% of its bandwidth ceiling, a 4× cell is a real 4× slowdown for that scheme — it is nearly free for the instruction-bound propose/commit scheme, which is the one that won anyway.</p>
+<p class="src"><a href="https://maxbittker.com/making-sandspiel/" target="_blank" rel="noopener">Max Bittker, &#x27;Making Sandspiel&#x27;</a></p>
+</article><article class="h">
+<header><h4>The Engine Eats the Complexity; Elements See Only Relative Neighbours</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Design the material-authoring interface first, as if strangers will use it, even if only you ever will. An element&#x27;s definition gets exactly three things: its own state, relative-offset reads of its neighbours, and relative-offset writes. No absolute coordinates, no edge/boundary handling, no knowledge of the grid, no action at a distance, no awareness of update order. Everything else — bounds, halo, conflict resolution, scan order, chunking — belongs to the engine. The test of a proposed material is whether it can be expressed inside that box; if it cannot, the engine is missing a capability and you should add the capability, not the exception.</p>
+<p class="gen"><span class="lbl">Generates</span>It is the decision procedure for granular&#x27;s central open question. It generates: where halo logic lives (engine), where the tie-break lives (engine), what a material row may contain (offsets, thresholds, products — never coordinates), and a hard rejection rule for material proposals. It also predicts the failure mode of the alternative: The Powder Toy&#x27;s own developers describe &#x27;almost every element in the game so far has its own custom program code,&#x27; and the community&#x27;s own complaint list about the result opens with &#x27;too many elements, cluttered elements, useless elements.&#x27; That is what 195 update functions produces, and it is stated by the people who maintain them.</p>
+<p class="src"><a href="https://maxbittker.com/making-sandspiel/" target="_blank" rel="noopener">Max Bittker, &#x27;Making Sandspiel&#x27;</a></p>
+</article><article class="h">
+<header><h4>A Material Earns Its Place by Its Edges, Not Its Behaviour</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">A material&#x27;s value is the number of existing materials whose behaviour it changes. A material with zero reaction edges is a colour. Before adding anything, write down every pair it participates in; if the list is empty or all the entries are &#x27;nothing happens&#x27;, reject it. Corollary: stereotype aggressively — one metal, not fifteen. Second corollary: prefer reactions with arity two. Two ingredients producing something surprising is play; six ingredients producing the intended result is a recipe, and recipes are chores.</p>
+<p class="gen"><span class="lbl">Generates</span>An admission test that makes the whole material catalogue decision mechanical, and reorders the roadmap: build the reaction system before the material list, and grow the catalogue by adding edges to existing nodes rather than adding nodes. It is also the answer to &#x27;how many materials?&#x27; — granular&#x27;s README already asserts &#x27;twenty materials that compose well beat 195 that don&#x27;t interact&#x27;; this is the lineage&#x27;s own evidence for that claim, stated by the people running the 195-material game. Finally it generates the ordering for granular specifically: with three materials and no reactions, the correct next move is a reaction table and two more materials that react, not ten more materials that fall.</p>
+<p class="src"><a href="https://maxbittker.com/making-sandspiel/" target="_blank" rel="noopener">Max Bittker</a></p>
+</article><article class="h">
+<header><h4>Legibility Beats Fidelity: Communicated Systems Get Credit They Haven&#x27;t Earned</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Players cannot see your simulation; they can only see what you show them. A mechanic that is implemented but not communicated does not exist. A mechanic that is communicated gets credited with more than it does — players will confidently attribute behaviours to your system that you never wrote. Therefore: spend on readout (stains, overlays, icons, material tooltips, sound tied to aggregate motion) before spending on more simulation. The same principle explains why the genre&#x27;s low-fidelity look is a feature: at one pixel per grain, most of what the player sees is their own imagination filling in.</p>
+<p class="gen"><span class="lbl">Generates</span>Reorders the entire roadmap. It says the highest-value next work on granular is not a fourth material and not a faster commit kernel — it is running the window, and then building the feedback layer that makes the existing three materials legible. It generates specific cheap wins: per-cell colour grain (already free once you have a random register), a material-under-cursor readout, stain/wetness state shown on things, and Noita&#x27;s audio trick (average the positions of moving pixels to place a sound, sum their velocities to set its volume — one aggregate over the grid buys you a waterfall). It also generates a hard warning against granular&#x27;s current posture: 4096² of simulation that nobody has ever looked at is fidelity with zero legibility, which is the exact ratio this heuristic says is backwards.</p>
+<p class="src"><a href="https://www.youtube.com/watch?v=prXuyMCgbTc" target="_blank" rel="noopener">Petri Purho, GDC 2019</a></p>
+</article></div>
+<details class="more"><summary>9 more rated 4 of 5</summary><ul class="chips"><li>Density Is the Only Interaction Primitive the Movement Layer Needs</li><li>Dispersion Rate Is What Makes a Liquid a Liquid</li><li>A Falling Column Must Decide Together, and Falling Matter Must Not Slide</li><li>Update Order Is the Physics — and on a GPU You Must Re-Supply It Deliberately</li><li>Randomness Is the Anti-Uniformity Budget, Not Noise</li><li>Angle of Repose Is a Slide Probability (or a Critical Slope), Not a Special Case</li><li>Reactions Are a Table of (A,B) → (A&#x27;,B&#x27;) With Guards</li><li>Fire Is a State With Fuel, Not a Temperature</li><li>Emergence Comes in Two Colours, and the Design Job Is Suppressing One</li></ul></details>
+</section><section class="stratum" id="philosophy" data-s="philosophy">
+<div class="shead">
+<div class="sband" aria-hidden="true"></div>
+<div class="stext">
+<h3>Philosophy</h3>
+<p class="ssub">Church, Blow, Purho, Schmidt &mdash; what the medium is for</p>
+<p class="stag">Why any of it matters</p>
+<p class="scount">15 mined &middot; 5 at full power</p>
+</div>
+</div>
+<div class="entries"><article class="h">
+<header><h4>The screen is the explanation</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">The product of a falling sand game is not accurate physics — it is a continuously running causal chain that a person can read off the screen without being told anything. Every rule you add is worth exactly as much as a watcher&#x27;s ability to see it fire and guess why. A rule whose effect is real but unwatchable has negative value, because it makes the rest of the screen less trustworthy.</p>
+<p class="gen"><span class="lbl">Generates</span>Settles the &#x27;how should fire work?&#x27; question: fire works however you can SEE it working — visible ignition front, visible fuel consumption, visible product (smoke/ash). Kills any mechanic whose evidence is a number. Gives an acceptance test for every material: show it to someone with no docs; if they cannot state the rule after 30 seconds of watching, the material is wrong, not the player. Makes &#x27;add a heat field&#x27; conditional on &#x27;ship a heat visualization in the same commit&#x27;. Also reframes granular&#x27;s own bug list: the 45° pyramid and the crawling water checkerboard are not cosmetic — they are the screen telling a lie about what sand and water are.</p>
+<p class="src"><a href="https://www.gamedeveloper.com/design/formal-abstract-design-tools" target="_blank" rel="noopener">Doug Church, &#x27;Formal Abstract Design Tools&#x27;, Gamasutra/Game Developer, 1999</a></p>
+</article><article class="h">
+<header><h4>Materials answer problems, they do not depict substances</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">The correct question before adding a material is never &#x27;does this exist?&#x27; but &#x27;what can a player do after this exists that they demonstrably cannot do now?&#x27; The Powder Toy community&#x27;s own stated pipeline: think of a problem most people share, prove it is impossible or impractical to solve with the existing palette, solve it with a material, and only THEN give it a name and a colour. Naming first and attaching uses afterward is the failure mode.</p>
+<p class="gen"><span class="lbl">Generates</span>Answers &#x27;what do I need to decide to add acid?&#x27; directly — you don&#x27;t. You decide what a player currently cannot do (make a hole in an arbitrary solid without heat or explosion) and acid is the answer&#x27;s name. Makes the reject list mechanical: any material whose pitch is a real substance plus a colour, or an existing material with a different number, is out. Kills &#x27;let&#x27;s add ten more powders&#x27; proposals without argument. Gives a portfolio view of the palette — every material owns a capability, and two materials owning the same capability is a bug. Also predicts that a physically-derived property table alone will NOT produce a good palette: real constants make materials consistent, they do not make them necessary.</p>
+<p class="src"><a href="https://powdertoy.co.uk/Discussions/Thread/View.html?Thread=18901" target="_blank" rel="noopener">The Powder Toy forums, element-suggestion policy threads</a></p>
+</article><article class="h">
+<header><h4>Fidelity is not the target; &#x27;reads as&#x27; is the target</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Realism is a source of priors, not a specification. The bar is that water reads as water at a glance, not that water obeys Navier-Stokes. A more accurate simulation is often a worse toy, because accuracy imports behaviours that are invisible, slow, or degenerate, and it costs you the tuning freedom you need to make the thing legible.</p>
+<p class="gen"><span class="lbl">Generates</span>Gives permission to depart from physical constants the moment the eye disagrees — and, symmetrically, gives you somewhere to start when you have no opinion (use the real number as the default and tune away from it, never invent). Resolves granular&#x27;s 45° repose question the right way: change it not because sand is 34° but because 45° reads as a machined pyramid; and pick whatever angle stops reading as machined. Kills &#x27;let&#x27;s do a real pressure solve&#x27; as a goal in itself — the pressure system earns its place only if explosions read better with it. Predicts that the correct fire is not combustion chemistry but &#x27;a thing that spreads along fuel, stops at non-fuel, and turns water into steam&#x27; — which is exactly what Noita shipped.</p>
+<p class="src"><a href="https://www.gamedeveloper.com/game-platforms/road-to-the-igf-nolla-games-i-noita-i-" target="_blank" rel="noopener">Petri Purho, GDC 2019 and Game Developer &#x27;Road to the IGF&#x27; interview, 2019</a></p>
+</article><article class="h">
+<header><h4>Invisible state does not exist — and legible state buys you free depth</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">Per-cell state the player cannot see is worse than no state at all: it makes the world&#x27;s behaviour unpredictable without making it richer. Conversely, the moment you give a hidden state a visual channel, players start attributing MORE mechanics to your system than you implemented — legibility manufactures perceived depth for free.</p>
+<p class="gen"><span class="lbl">Generates</span>A hard gate on the cell format: every bit of per-cell state must map to something on screen (a colour shift, a shimmer, a marker) or it does not ship. So &#x27;add a temperature byte&#x27; obliges a thermal tint; &#x27;add a settled/velocity bit&#x27; obliges the settled grains to look different from the moving ones — which, conveniently, is also what fixes granular&#x27;s venetian-blind free-fall and its perfect-crystal piles. Also sets the priority order on effort: making an existing mechanic visible beats adding a new invisible one, essentially always. And it tells you the cheapest way to make three materials feel like ten is to render their internal state, not to add materials.</p>
+<p class="src"><a href="https://www.youtube.com/watch?v=prXuyMCgbTc" target="_blank" rel="noopener">Petri Purho, GDC 2019 &#x27;Exploring the Tech and Design of Noita&#x27;</a></p>
+</article><article class="h">
+<header><h4>Consistency is the precondition for discovery — pair-tables feel authored, properties feel found</h4><span class="pw" title="generative power 5/5" aria-label="power 5 of 5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span></header>
+<p class="stmt">An interaction feels DISCOVERED when it was implied by general rules the player already knew, and feels AUTHORED when it was written down as a special case. So express behaviour as properties that compose (flammability × ignition temperature × density × solubility), never as a hand-written table of ordered pairs. The pair table is content; the property algebra is a world.</p>
+<p class="gen"><span class="lbl">Generates</span>Decides granular&#x27;s central open architecture question on aesthetic grounds rather than SIMD-divergence grounds: property-table evaluator, not per-material update functions — because a pair table caps the number of surprises at the number of entries you typed. Tells you how to add acid: give it a &#x27;dissolves materials below hardness H&#x27; property and let it meet everything, rather than listing acid×stone, acid×wood, acid×metal. Predicts which interactions players will brag about (the ones that fell out) and which will feel like Easter eggs (the ones you wrote). Also implies the property set is the real design artifact — argue about which properties exist far harder than about any material&#x27;s values.</p>
+<p class="src"><a href="https://www.gamedeveloper.com/design/gdc-europe-i-braid-i-s-blow-proposes-a-new-philosophy-of-game-design" target="_blank" rel="noopener">Jonathan Blow, &#x27;Truth in Game Design&#x27;, GDC Europe 2011</a></p>
+</article></div>
+<details class="more"><summary>8 more rated 4 of 5</summary><ul class="chips"><li>Interactions are the content; materials are only the alphabet</li><li>It is a toy: the loop is question → experiment → surprise → new question</li><li>Causality must be local, or it cannot be traced by eye</li><li>Aim for the edge of chaos: neither frozen nor dissolved</li><li>Emergence comes in two colours, and you must be willing to delete</li><li>The engine carries the complexity; a material must fit on a screen</li><li>An audience turns a toy into a medium — and freezes your material semantics</li><li>Technical questions are falsifiable; design questions are not — stop using the wrong test</li></ul></details>
+</section>
+
+<footer>
+Mined by 6 parallel research agents, Sept 2026 &middot; distilled into 3 candidate frames,
+adversarially scored against a 12-question design battery<br>
+Winner: <b>The Rewrite Table Is the Game</b>, 9/12 &mdash; see docs/DESIGN_FRAME.md<br>
+Clean-room maintained: published prose, talks and permissively-licensed sources only. No GPL source was read.
+</footer>
+</main>
+</div>
+</div>

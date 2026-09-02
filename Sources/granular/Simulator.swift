@@ -1,0 +1,135 @@
+import Foundation
+import Metal
+import GranularShaderTypes
+
+/// Owns the compute pipelines and turns "run N steps" into encoded dispatches.
+///
+/// The binding layout is identical for every pass of every scheme, so a kernel
+/// author never has to think about which indices are live -- everything is
+/// always bound. See GranularCommon.h for the contract as the kernels see it.
+final class Simulator {
+    struct CompiledPass {
+        let spec: PassSpec
+        let state: MTLComputePipelineState
+        let threadgroup: MTLSize
+        let threads: MTLSize
+        let exactGroups: Bool
+    }
+
+    let ctx: GPUContext
+    let grid: Grid
+    let scheme: Scheme
+    let seed: UInt32
+    let chainDepth: Int
+    let doubleBuffer: Bool
+    let passes: [CompiledPass]
+
+    /// Monotonic sub-step counter. Reaches the kernels as u.stepLo / u.stepHi,
+    /// with u.phase = step & 3 precomputed for Margolus.
+    private(set) var step: UInt64 = 0
+
+    init(ctx: GPUContext, grid: Grid, opts: Options,
+         threadgroupOverride: (w: Int, h: Int)? = nil) throws {
+        self.ctx = ctx
+        self.grid = grid
+        self.scheme = opts.scheme
+        self.seed = opts.seed
+        self.chainDepth = opts.chainDepth
+        self.doubleBuffer = opts.scheme.usesDoubleBuffer(forced: opts.doubleBuffer)
+
+        let tgOverride = threadgroupOverride ?? opts.threadgroup
+        var compiled: [CompiledPass] = []
+        for spec in opts.scheme.passes(doubleBuffer: doubleBuffer) {
+            let tgPair = tgOverride ?? spec.defaultThreadgroup
+            let tg = MTLSize(width: tgPair.w, height: tgPair.h, depth: 1)
+            let threads = spec.threads(grid.size)
+            let built = try ctx.pipeline(spec.function, threadgroup: tg, threads: threads)
+            compiled.append(CompiledPass(spec: spec, state: built.state,
+                                         threadgroup: tg, threads: threads,
+                                         exactGroups: built.exact))
+        }
+        self.passes = compiled
+    }
+
+    var executionWidth: Int { passes[0].state.threadExecutionWidth }
+    var maxThreadsPerThreadgroup: Int { passes[0].state.maxTotalThreadsPerThreadgroup }
+
+    private func bind(_ enc: MTLComputeCommandEncoder, pass: CompiledPass, passIndex: Int) {
+        let srcIdx = grid.current
+        let dstIdx = doubleBuffer ? (1 - srcIdx) : srcIdx
+
+        enc.setComputePipelineState(pass.state)
+        enc.setBuffer(grid.grids[srcIdx], offset: 0, index: 0)
+        enc.setBuffer(grid.grids[dstIdx], offset: 0, index: 1)
+        enc.setBuffer(grid.intent,        offset: 0, index: 2)
+        var u = grid.uniforms(step: step, pass: passIndex, seed: seed,
+                              chainDepth: chainDepth, doubleBuffer: doubleBuffer)
+        enc.setBytes(&u, length: MemoryLayout<GRUniforms>.stride, index: 3)
+        enc.setBuffer(grid.debug, offset: 0, index: 4)
+
+        enc.setTexture(grid.gridTextures[srcIdx], index: 0)
+        enc.setTexture(grid.gridTextures[dstIdx], index: 1)
+        enc.setTexture(grid.intentTexture,        index: 2)
+    }
+
+    /// Encodes `count` whole steps into ONE compute encoder with
+    /// dispatchType .serial. Metal's implicit inter-dispatch barrier on a
+    /// serial encoder is exactly the guarantee propose/commit needs between its
+    /// two passes, and what a multi-sub-step frame needs between steps. Putting
+    /// sub-steps in separate command buffers instead would pay tens of
+    /// microseconds of submission overhead each.
+    func encode(steps count: Int, into cb: MTLCommandBuffer) {
+        guard let enc = cb.makeComputeCommandEncoder(dispatchType: .serial) else { return }
+        enc.label = "\(scheme.name) x\(count)"
+        for _ in 0..<count {
+            for (pi, pass) in passes.enumerated() {
+                bind(enc, pass: pass, passIndex: pi)
+                enc.dispatchThreads(pass.threads, threadsPerThreadgroup: pass.threadgroup)
+                if pass.spec.swapAfter { grid.swap() }
+            }
+            step &+= 1
+        }
+        enc.endEncoding()
+    }
+
+    /// One encoder per pass, with timestamp sampling at the encoder boundaries.
+    /// Used only by --per-pass; it costs extra encoders, which is exactly why
+    /// it is not the default path.
+    func encodePerPass(steps count: Int, into cb: MTLCommandBuffer,
+                       sampleBuffer: MTLCounterSampleBuffer, sampleIndexBase: Int) -> Int {
+        var sampleIndex = sampleIndexBase
+        for _ in 0..<count {
+            for (pi, pass) in passes.enumerated() {
+                let desc = MTLComputePassDescriptor()
+                desc.dispatchType = .serial
+                desc.sampleBufferAttachments[0].sampleBuffer = sampleBuffer
+                desc.sampleBufferAttachments[0].startOfEncoderSampleIndex = sampleIndex
+                desc.sampleBufferAttachments[0].endOfEncoderSampleIndex = sampleIndex + 1
+                sampleIndex += 2
+
+                guard let enc = cb.makeComputeCommandEncoder(descriptor: desc) else { continue }
+                enc.label = pass.spec.function
+                bind(enc, pass: pass, passIndex: pi)
+                enc.dispatchThreads(pass.threads, threadsPerThreadgroup: pass.threadgroup)
+                enc.endEncoding()
+                if pass.spec.swapAfter { grid.swap() }
+            }
+            step &+= 1
+        }
+        return sampleIndex
+    }
+
+    /// Encode, commit, and block. Used for warmup and for --verify.
+    func runBlocking(steps count: Int, batch: Int) {
+        var remaining = count
+        while remaining > 0 {
+            let b = min(batch, remaining)
+            guard let cb = ctx.queue.makeCommandBuffer() else { return }
+            grid.zeroDebugCounters()
+            encode(steps: b, into: cb)
+            cb.commit()
+            cb.waitUntilCompleted()
+            remaining -= b
+        }
+    }
+}

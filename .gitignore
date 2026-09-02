@@ -1,0 +1,5 @@
+.build/
+.build-margolus/
+.build-propose-commit/
+*.metallib
+.DS_Store
