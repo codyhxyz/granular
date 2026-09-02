@@ -1,0 +1,928 @@
+import Foundation
+import Compression
+import GranularShaderTypes
+
+//
+//  Measure.swift -- the instrument.
+//
+//  Everything in here reads the shared grid buffer directly (unified memory: no
+//  readback, no blit) and turns behaviour into a NUMBER. The point is that
+//  "sand piles nicely" and "the water stopped shimmering" stop being opinions.
+//
+//  Output convention: one line per fact, first token is the record type, every
+//  field is `key=value`, no floats without a fixed format, no timestamps. Built
+//  to be grepped and diffed.
+//
+//  NOTHING HERE MUTATES THE SIMULATION. Measurement is read-only by
+//  construction, so it can never perturb the conservation or determinism
+//  results it sits next to.
+//
+
+// ===========================================================================
+//  READ-ONLY GRID VIEW
+// ===========================================================================
+
+/// Interior-coordinate reader. Interior cell (x,y) with x,y in [0,size).
+struct GridView {
+    let base: UnsafePointer<UInt32>
+    let n: Int
+    let halo: Int
+    let stride: Int
+
+    init(_ grid: Grid) {
+        self.base = grid.liveCells()
+        self.n = grid.size
+        self.halo = grid.halo
+        self.stride = grid.stride
+    }
+
+    @inline(__always) func cell(_ x: Int, _ y: Int) -> UInt32 {
+        base[(y + halo) * stride + (x + halo)]
+    }
+    @inline(__always) func mat(_ x: Int, _ y: Int) -> Int {
+        Cell.material(cell(x, y))
+    }
+}
+
+// ===========================================================================
+//  QUIESCENCE  --  "has the field stopped, and if not, is it CYCLING?"
+// ===========================================================================
+
+/// A permanent period-2 surface shimmer was a real defect in both spike kernels
+/// (FINDINGS §5.3: margolus locks to period 2, propose/commit to period 4) and
+/// it looked settled in every screenshot. It has to be MEASURABLE, not
+/// eyeballed.
+///
+/// Feed it one hash per step. It reports two different things and they are not
+/// the same claim:
+///
+///   run     how many consecutive steps the hash has been IDENTICAL.
+///           `run >= threshold` is a true fixed point: the field has stopped.
+///   period  the smallest p in 1...maxPeriod for which the last `cycles * p`
+///           hashes repeat with period p. period 1 is the fixed point;
+///           period > 1 is a SHIMMER -- the thing that reads as a crawling
+///           texture on a water surface and that no still image will show you.
+///
+/// Hash collisions could in principle fake a cycle. At 64 bits over a few
+/// hundred samples that probability is negligible, and the failure direction is
+/// "reports quiesced when it is not", so the ASCII dump is the tie-breaker.
+struct QuiesceDetector {
+    /// Consecutive identical hashes required before `quiesced` is true.
+    let threshold: Int
+    /// Longest cycle length searched.
+    let maxPeriod: Int
+    /// How many full cycles must be observed before a period is believed.
+    let cycles: Int
+
+    private var history: [UInt64] = []
+    private var capacity: Int
+
+    private(set) var run: Int = 0
+    private(set) var stepsSeen: Int = 0
+    /// The step index at which the run of identical hashes began, if quiesced.
+    private(set) var quiescedAtStep: UInt64? = nil
+    private var lastStep: UInt64 = 0
+    private var runStartStep: UInt64 = 0
+
+    init(threshold: Int = 8, maxPeriod: Int = 16, cycles: Int = 3) {
+        self.threshold = max(2, threshold)
+        self.maxPeriod = max(1, maxPeriod)
+        self.cycles = max(2, cycles)
+        self.capacity = self.maxPeriod * self.cycles + 1
+    }
+
+    mutating func push(_ hash: UInt64, step: UInt64) {
+        lastStep = step
+        stepsSeen += 1
+        if let last = history.last, last == hash {
+            run += 1
+        } else {
+            run = 1
+            runStartStep = step
+        }
+        history.append(hash)
+        if history.count > capacity { history.removeFirst(history.count - capacity) }
+        if quiescedAtStep == nil && run >= threshold {
+            quiescedAtStep = step
+        }
+    }
+
+    var quiesced: Bool { run >= threshold }
+
+    /// Smallest believable period, or nil if the tail is not periodic at any
+    /// length up to `maxPeriod`.
+    var period: Int? {
+        for p in 1...maxPeriod {
+            let need = p * cycles
+            guard history.count >= need else { break }
+            let tail = history.suffix(need)
+            let arr = Array(tail)
+            var ok = true
+            for i in p..<need where arr[i] != arr[i - p] { ok = false; break }
+            if ok { return p }
+        }
+        return nil
+    }
+
+    /// A shimmer is a stable cycle that is NOT a fixed point.
+    var shimmer: Bool {
+        if let p = period { return p > 1 }
+        return false
+    }
+
+    func line(label: String) -> String {
+        let p = period.map(String.init) ?? "none"
+        // `run` counts SAMPLES, not steps -- at --verify-every 200 a run of 5
+        // spans 800 steps. `run_steps` is the span, and it is the number to
+        // quote.
+        return "QUIESCE field=\(label) step=\(lastStep) samples=\(stepsSeen) "
+             + "run=\(run) run_steps=\(lastStep &- runStartStep) "
+             + "threshold=\(threshold) quiesced=\(quiesced ? 1 : 0) "
+             + "period=\(p) shimmer=\(shimmer ? 1 : 0) "
+             + "quiesced_at=\(quiescedAtStep.map(String.init) ?? "-")"
+    }
+}
+
+// ===========================================================================
+//  RESULT TYPES
+// ===========================================================================
+
+struct ReposeResult {
+    var material: Int
+    var cells: Int
+    var peakHeight: Int
+    var peakX: Int
+    var baseX0: Int
+    var baseX1: Int
+    var leftDegrees: Double
+    var rightDegrees: Double
+    var leftSamples: Int
+    var rightSamples: Int
+
+    var meanDegrees: Double {
+        let l = leftSamples >= 2 ? leftDegrees : Double.nan
+        let r = rightSamples >= 2 ? rightDegrees : Double.nan
+        if l.isNaN && r.isNaN { return .nan }
+        if l.isNaN { return r }
+        if r.isNaN { return l }
+        return 0.5 * (l + r)
+    }
+
+    func line() -> String {
+        func f(_ v: Double) -> String { v.isNaN ? "nan" : String(format: "%.2f", v) }
+        return "REPOSE material=\(Cell.name(material)) cells=\(cells) "
+             + "peak_h=\(peakHeight) peak_x=\(peakX) base=[\(baseX0),\(baseX1)) "
+             + "base_w=\(max(0, baseX1 - baseX0)) "
+             + "left_deg=\(f(leftDegrees)) right_deg=\(f(rightDegrees)) "
+             + "mean_deg=\(f(meanDegrees)) "
+             + "left_n=\(leftSamples) right_n=\(rightSamples)"
+    }
+}
+
+struct LevelResult {
+    var material: Int
+    var cells: Int
+    var columns: Int
+    var wetColumns: Int
+    var minTop: Int
+    var maxTop: Int
+    var meanTop: Double
+    /// Max minus min surface height across wet columns, in cells. 0 = dead
+    /// level. This is the number PRD criterion 5 is asking for.
+    var spread: Int { maxTop - minTop }
+
+    func line() -> String {
+        "LEVEL material=\(Cell.name(material)) cells=\(cells) "
+        + "cols=\(columns) wet_cols=\(wetColumns) "
+        + "top_min=\(minTop) top_max=\(maxTop) "
+        + String(format: "top_mean=%.2f ", meanTop)
+        + "spread=\(spread) level=\((wetColumns == columns && spread <= 1) ? 1 : 0)"
+    }
+}
+
+struct LeakResult {
+    /// Per-material count of cells OUTSIDE the sealed region, excluding EMPTY
+    /// and STONE (the wall itself lives outside `|dx|+|dy| < r`).
+    var outside: [UInt64]
+    var inside: [UInt64]
+    var total: UInt64 { outside.reduce(0, &+) }
+
+    func line(step: UInt64) -> String {
+        var parts = ["LEAK", "step=\(step)", "escaped=\(total)"]
+        for id in 0..<Int(GR_MAT_COUNT) where outside[id] != 0 {
+            parts.append("out_\(Cell.name(id))=\(outside[id])")
+        }
+        var held: UInt64 = 0
+        for id in 0..<Int(GR_MAT_COUNT) where id != Int(GR_EMPTY) && id != Int(GR_STONE) {
+            held &+= inside[id]
+        }
+        parts.append("held=\(held)")
+        parts.append("sealed=\(total == 0 ? 1 : 0)")
+        return parts.joined(separator: " ")
+    }
+}
+
+struct OrderResult {
+    /// Mean interior y per material. NaN where the material is absent.
+    /// Interior y grows DOWNWARD, so a smaller mean y means "floats higher".
+    var meanY: [Double]
+    var counts: [UInt64]
+    /// The expected top-to-bottom order that was checked.
+    var expected: [Int]
+
+    var ordered: Bool {
+        var prev = -Double.infinity
+        for m in expected {
+            let v = meanY[m]
+            if v.isNaN { return false }
+            if !(v > prev) { return false }
+            prev = v
+        }
+        return true
+    }
+
+    func line() -> String {
+        var parts = ["ORDER"]
+        for id in 0..<Int(GR_MAT_COUNT) where counts[id] != 0 {
+            let v = meanY[id]
+            parts.append("\(Cell.name(id))_meany="
+                         + (v.isNaN ? "nan" : String(format: "%.2f", v)))
+        }
+        if !expected.isEmpty {
+            parts.append("expect=" + expected.map { Cell.name($0) }.joined(separator: ">"))
+            parts.append("ordered=\(ordered ? 1 : 0)")
+        }
+        return parts.joined(separator: " ")
+    }
+}
+
+/// First / last / min / max per material across a run. For the reaction scenes,
+/// where the counts moving IS the result: `fire` going up then to zero is
+/// exactly PRD criterion 8.
+struct CountTrajectory {
+    private(set) var first: [UInt64] = Array(repeating: 0, count: Int(GR_MAT_MAX))
+    private(set) var last: [UInt64] = Array(repeating: 0, count: Int(GR_MAT_MAX))
+    private(set) var lo: [UInt64] = Array(repeating: .max, count: Int(GR_MAT_MAX))
+    private(set) var hi: [UInt64] = Array(repeating: 0, count: Int(GR_MAT_MAX))
+    /// The step at which each material hit its maximum.
+    private(set) var hiStep: [UInt64] = Array(repeating: 0, count: Int(GR_MAT_MAX))
+    private var seeded = false
+
+    mutating func push(_ counts: [UInt64], step: UInt64) {
+        if !seeded { first = counts; seeded = true }
+        last = counts
+        for i in 0..<Int(GR_MAT_MAX) {
+            if counts[i] < lo[i] { lo[i] = counts[i] }
+            if counts[i] > hi[i] { hi[i] = counts[i]; hiStep[i] = step }
+        }
+    }
+
+    func lines() -> [String] {
+        var out: [String] = []
+        for id in 0..<Int(GR_MAT_COUNT) {
+            guard hi[id] != 0 else { continue }
+            let d = Int64(bitPattern: last[id]) - Int64(bitPattern: first[id])
+            out.append("TRAJ material=\(Cell.name(id)) first=\(first[id]) last=\(last[id]) "
+                     + "delta=\(d) min=\(lo[id] == .max ? 0 : lo[id]) max=\(hi[id]) "
+                     + "max_at=\(hiStep[id]) "
+                     + "burnout=\((hi[id] > 0 && last[id] == 0) ? 1 : 0)")
+        }
+        return out
+    }
+}
+
+// ===========================================================================
+//  THE MEASUREMENTS
+// ===========================================================================
+
+enum Measure {
+
+    // -- surface ------------------------------------------------------------
+
+    /// Topmost interior y of `material` in each interior column, or -1 if the
+    /// column holds none of it. Interior y grows downward, so this is the
+    /// SURFACE of the heap or the pool.
+    static func surfaceTop(_ v: GridView, material: Int,
+                           x0: Int = 0, x1: Int = -1,
+                           yMin: Int = 0, yMax: Int = -1) -> [Int] {
+        let cx1 = x1 < 0 ? v.n : min(v.n, x1)
+        let cx0 = max(0, x0)
+        let ylo = max(0, yMin)
+        let ylim = yMax < 0 ? v.n : min(v.n, yMax)
+        guard cx0 < cx1, ylo < ylim else { return [] }
+        var out = [Int](repeating: -1, count: cx1 - cx0)
+        for x in cx0..<cx1 {
+            var found = -1
+            for y in ylo..<ylim where v.mat(x, y) == material { found = y; break }
+            out[x - cx0] = found
+        }
+        return out
+    }
+
+    // -- repose -------------------------------------------------------------
+
+    /// Angle of repose, in degrees, of a settled heap standing on `floorY`.
+    ///
+    /// METHOD, stated so the number can be argued with:
+    ///   1. height(x) = floorY - topmostY(material, x), 0 where the column is
+    ///      bare. Columns are interior columns; the floor is flat by
+    ///      construction in the `pile` scene.
+    ///   2. the peak is the highest column; ties break to the leftmost.
+    ///   3. each flank is fitted by least squares over the band where the
+    ///      height is between 15% and 85% of the peak. The band excludes the
+    ///      rounded apex and the feathered toe, which are the two places a
+    ///      cellular heap is not a straight line.
+    ///   4. degrees = atan(|dh/dx|).
+    ///
+    /// A perfectly machined 45-degree pyramid returns 45.00 on both flanks;
+    /// that is the calibration case, and it is what both spike kernels produced
+    /// (FINDINGS §5.8).
+    static func repose(_ v: GridView, material: Int, floorY: Int,
+                       yMin: Int = 0) -> ReposeResult {
+        let tops = surfaceTop(v, material: material, yMin: yMin, yMax: floorY)
+        var height = [Int](repeating: 0, count: v.n)
+        var cells = 0
+        for x in 0..<v.n {
+            let t = tops[x]
+            height[x] = t < 0 ? 0 : (floorY - t)
+        }
+        // Count actual cells separately -- height() is a surface, not a volume,
+        // and an overhang would make them differ.
+        for y in max(0, yMin)..<floorY {
+            for x in 0..<v.n where v.mat(x, y) == material { cells += 1 }
+        }
+
+        var peakX = 0, peakH = 0
+        for x in 0..<v.n where height[x] > peakH { peakH = height[x]; peakX = x }
+
+        var base0 = 0, base1 = 0
+        if peakH > 0 {
+            base0 = v.n; base1 = 0
+            for x in 0..<v.n where height[x] > 0 {
+                base0 = min(base0, x); base1 = max(base1, x + 1)
+            }
+        }
+
+        var r = ReposeResult(material: material, cells: cells,
+                             peakHeight: peakH, peakX: peakX,
+                             baseX0: base0, baseX1: base1,
+                             leftDegrees: .nan, rightDegrees: .nan,
+                             leftSamples: 0, rightSamples: 0)
+        guard peakH >= 4 else { return r }
+
+        let loBand = Double(peakH) * 0.15
+        let hiBand = Double(peakH) * 0.85
+
+        func fit(_ xs: [Double], _ ys: [Double]) -> Double? {
+            let n = Double(xs.count)
+            guard xs.count >= 2 else { return nil }
+            let sx = xs.reduce(0, +), sy = ys.reduce(0, +)
+            var sxx = 0.0, sxy = 0.0
+            for i in 0..<xs.count { sxx += xs[i] * xs[i]; sxy += xs[i] * ys[i] }
+            let den = n * sxx - sx * sx
+            guard abs(den) > 1e-9 else { return nil }
+            return (n * sxy - sx * sy) / den
+        }
+
+        var lx: [Double] = [], ly: [Double] = []
+        for x in base0...peakX where x < v.n {
+            let h = Double(height[x])
+            if h >= loBand && h <= hiBand { lx.append(Double(x)); ly.append(h) }
+        }
+        var rx: [Double] = [], ry: [Double] = []
+        if peakX < base1 {
+            for x in peakX..<base1 {
+                let h = Double(height[x])
+                if h >= loBand && h <= hiBand { rx.append(Double(x)); ry.append(h) }
+            }
+        }
+
+        r.leftSamples = lx.count
+        r.rightSamples = rx.count
+        if let s = fit(lx, ly) { r.leftDegrees = atan(abs(s)) * 180.0 / .pi }
+        if let s = fit(rx, ry) { r.rightDegrees = atan(abs(s)) * 180.0 / .pi }
+        return r
+    }
+
+    // -- levelling ----------------------------------------------------------
+
+    static func level(_ v: GridView, material: Int,
+                      x0: Int, x1: Int, floorY: Int) -> LevelResult {
+        let tops = surfaceTop(v, material: material, x0: x0, x1: x1, yMin: 0, yMax: floorY)
+        var cells = 0
+        for y in 0..<floorY {
+            for x in max(0, x0)..<min(v.n, x1) where v.mat(x, y) == material { cells += 1 }
+        }
+        var lo = Int.max, hi = Int.min, sum = 0, wet = 0
+        for t in tops where t >= 0 {
+            let h = floorY - t
+            lo = min(lo, h); hi = max(hi, h); sum += h; wet += 1
+        }
+        if wet == 0 { lo = 0; hi = 0 }
+        return LevelResult(material: material, cells: cells,
+                           columns: tops.count, wetColumns: wet,
+                           minTop: lo, maxTop: hi,
+                           meanTop: wet > 0 ? Double(sum) / Double(wet) : .nan)
+    }
+
+    // -- leak ---------------------------------------------------------------
+
+    /// Split every interior cell by whether it is inside the Manhattan seal.
+    /// STONE is excluded from the leak count -- the wall itself sits exactly on
+    /// `|dx|+|dy| == r`, which is outside the strict interior by definition.
+    static func leak(_ v: GridView, cx: Int, cy: Int, r: Int) -> LeakResult {
+        var outside = [UInt64](repeating: 0, count: Int(GR_MAT_MAX))
+        var inside = [UInt64](repeating: 0, count: Int(GR_MAT_MAX))
+        for y in 0..<v.n {
+            let dy = abs(y - cy)
+            if dy >= r {
+                for x in 0..<v.n {
+                    let m = v.mat(x, y)
+                    if m != Int(GR_EMPTY) && m != Int(GR_STONE) { outside[m] &+= 1 }
+                }
+                continue
+            }
+            let span = r - dy          // inside iff |x-cx| < span
+            for x in 0..<v.n {
+                let m = v.mat(x, y)
+                if abs(x - cx) < span {
+                    inside[m] &+= 1
+                } else if m != Int(GR_EMPTY) && m != Int(GR_STONE) {
+                    outside[m] &+= 1
+                }
+            }
+        }
+        return LeakResult(outside: outside, inside: inside)
+    }
+
+    // -- vertical ordering --------------------------------------------------
+
+    static func order(_ v: GridView, expected: [Int]) -> OrderResult {
+        var sum = [Double](repeating: 0, count: Int(GR_MAT_MAX))
+        var cnt = [UInt64](repeating: 0, count: Int(GR_MAT_MAX))
+        for y in 0..<v.n {
+            let fy = Double(y)
+            for x in 0..<v.n {
+                let m = v.mat(x, y)
+                sum[m] += fy
+                cnt[m] &+= 1
+            }
+        }
+        var mean = [Double](repeating: .nan, count: Int(GR_MAT_MAX))
+        for i in 0..<Int(GR_MAT_MAX) where cnt[i] > 0 {
+            mean[i] = sum[i] / Double(cnt[i])
+        }
+        return OrderResult(meanY: mean, counts: cnt, expected: expected)
+    }
+
+    // -- ASCII --------------------------------------------------------------
+
+    /// Material -> glyph. Chosen so a dump is readable at a glance: solids are
+    /// heavy, liquids are wavy, gases are light.
+    static let glyphs: [Character] = [
+        ".",  // 0 empty
+        "#",  // 1 stone
+        "o",  // 2 sand
+        "~",  // 3 water
+        "x",  // 4 oil
+        "$",  // 5 lava
+        "*",  // 6 fire
+        ",",  // 7 smoke
+        "\"", // 8 steam
+        "+",  // 9 plant
+    ]
+    static func glyph(_ m: Int) -> Character { m < glyphs.count ? glyphs[m] : "?" }
+
+    /// ASCII dump of an interior region, downsampled to at most `maxCols` x
+    /// `maxRows` character cells.
+    ///
+    /// Downsampling takes the MODE of the non-empty materials in each block,
+    /// not the top-left sample, so a one-cell-wide leak through a wall still
+    /// shows up in a 1:16 reduction instead of being sampled away. That matters:
+    /// the Margolus wall leak was a thin stream.
+    static func ascii(_ v: GridView, x0: Int, y0: Int, w: Int, h: Int,
+                      maxCols: Int = 120, maxRows: Int = 60) -> String {
+        let ax0 = max(0, x0), ay0 = max(0, y0)
+        let ax1 = min(v.n, x0 + w), ay1 = min(v.n, y0 + h)
+        guard ax0 < ax1, ay0 < ay1 else { return "" }
+        let rw = ax1 - ax0, rh = ay1 - ay0
+        let kx = max(1, (rw + maxCols - 1) / maxCols)
+        let ky = max(1, (rh + maxRows - 1) / maxRows)
+        let cols = (rw + kx - 1) / kx
+        let rows = (rh + ky - 1) / ky
+
+        var out = "ASCII region=[\(ax0),\(ay0) \(rw)x\(rh)] "
+                + "chars=\(cols)x\(rows) scale=1:\(kx)x\(ky) "
+                + "legend=" + (0..<Int(GR_MAT_COUNT))
+                    .map { "\(glyph($0))\(Cell.name($0))" }.joined(separator: ",") + "\n"
+
+        var tally = [Int](repeating: 0, count: Int(GR_MAT_MAX))
+        for r in 0..<rows {
+            var lineOut = String()
+            lineOut.reserveCapacity(cols)
+            for c in 0..<cols {
+                for i in 0..<tally.count { tally[i] = 0 }
+                let bx0 = ax0 + c * kx, bx1 = min(ax1, bx0 + kx)
+                let by0 = ay0 + r * ky, by1 = min(ay1, by0 + ky)
+                for y in by0..<by1 {
+                    for x in bx0..<bx1 { tally[v.mat(x, y)] += 1 }
+                }
+                // Mode over the NON-EMPTY materials; empty only if the block is
+                // entirely empty.
+                var best = Int(GR_EMPTY), bestN = 0
+                for m in 1..<Int(GR_MAT_MAX) where tally[m] > bestN {
+                    bestN = tally[m]; best = m
+                }
+                lineOut.append(glyph(best))
+            }
+            out += lineOut + "\n"
+        }
+        return out
+    }
+
+    // -- PNG ----------------------------------------------------------------
+
+    /// Base colours. PRESENTATION ONLY and DUMP ONLY.
+    ///
+    /// THIS IS NOT THE SOURCE OF TRUTH AND MUST NOT BE TREATED AS ONE.
+    /// `Palette.install(ctx:)` overwrites it at startup with the real colour
+    /// column read off the GPU by the `palette_dump` kernel, so a PNG dump shows
+    /// exactly what the window shows. The literals below are a fallback for a
+    /// hypothetical GPU-less path only, and every mode that can write a PNG has
+    /// a device and therefore replaces them.
+    ///
+    /// They were previously a hand-copied mirror of Kernels/Materials.h, and
+    /// they drifted: nine of the ten rows disagreed with the table after the
+    /// tuner's recolour, smoke worst of all (a light grey recorded as a dark
+    /// one). Since `GR_PNG=` is the documented pre-flight check on the render
+    /// path, that drift made a correct renderer look broken. Hence the live
+    /// read. Do not add an eleventh entry here -- add it to Materials.h.
+    static var palette: [(UInt8, UInt8, UInt8)] = [
+        ( 14,  14,  18),  // empty
+        ( 96,  94,  90),  // stone
+        (214, 184, 112),  // sand
+        ( 48, 108, 208),  // water
+        ( 74,  54,  30),  // oil
+        (226,  88,  26),  // lava
+        (255, 214,  92),  // fire
+        (168, 164, 170),  // smoke
+        (206, 224, 236),  // steam
+        ( 68, 158,  66),  // plant
+    ]
+
+    /// RGB8 raster of an interior region, nearest-neighbour downsampled so the
+    /// output is at most `maxDim` on its long side. Per-cell brightness is
+    /// modulated by regA the same way the renderer does it, so a pile has grain
+    /// and a dump does not look like flat poster paint.
+    static func raster(_ v: GridView, x0: Int, y0: Int, w: Int, h: Int,
+                       maxDim: Int = 1024) -> (px: [UInt8], w: Int, h: Int) {
+        let ax0 = max(0, x0), ay0 = max(0, y0)
+        let ax1 = min(v.n, x0 + w), ay1 = min(v.n, y0 + h)
+        guard ax0 < ax1, ay0 < ay1 else { return ([], 0, 0) }
+        let rw = ax1 - ax0, rh = ay1 - ay0
+        let k = max(1, (max(rw, rh) + maxDim - 1) / maxDim)
+        let ow = (rw + k - 1) / k, oh = (rh + k - 1) / k
+
+        var px = [UInt8](repeating: 0, count: ow * oh * 3)
+        px.withUnsafeMutableBufferPointer { buf in
+            DispatchQueue.concurrentPerform(iterations: oh) { r in
+                let y = min(ay1 - 1, ay0 + r * k)
+                for c in 0..<ow {
+                    let x = min(ax1 - 1, ax0 + c * k)
+                    let cell = v.cell(x, y)
+                    let m = Cell.material(cell)
+                    let base = m < palette.count ? palette[m] : (255, 0, 255)
+                    let regA = Double((cell >> 8) & 0xFF) / 255.0
+                    // MUST match gr_cell_colour() in Kernels/Render.metal, which
+                    // is regA -> +/-12% brightness, void left flat. This read
+                    // +/-18% and so gave the dump more grain than the window --
+                    // the second half of the same drift the palette above had.
+                    let gain = m == Int(GR_EMPTY) ? 1.0 : (0.88 + 0.24 * regA)
+                    let o = (r * ow + c) * 3
+                    buf[o + 0] = UInt8(min(255.0, Double(base.0) * gain))
+                    buf[o + 1] = UInt8(min(255.0, Double(base.1) * gain))
+                    buf[o + 2] = UInt8(min(255.0, Double(base.2) * gain))
+                }
+            }
+        }
+        return (px, ow, oh)
+    }
+
+    /// Minimal PNG writer. Hand-rolled on purpose: no ImageIO, no CoreGraphics,
+    /// no package dependency, and no third view of the cell format to keep in
+    /// sync. Real DEFLATE via the system Compression framework where it works
+    /// (a 4096-step flipbook is otherwise hundreds of MB), falling back to
+    /// STORED blocks -- which are still a valid zlib stream -- if it does not.
+    static func writePNG(_ px: [UInt8], w: Int, h: Int, to path: String) throws {
+        guard w > 0, h > 0, px.count == w * h * 3 else {
+            throw GRError("writePNG: raster is \(px.count) bytes, expected \(w * h * 3)")
+        }
+
+        // --- filtered scanlines (filter type 0 = None on every row) ---
+        var raw = [UInt8]()
+        raw.reserveCapacity(h * (1 + w * 3))
+        for y in 0..<h {
+            raw.append(0)
+            raw.append(contentsOf: px[(y * w * 3)..<((y + 1) * w * 3)])
+        }
+
+        // --- zlib stream: 0x78 0x01 header, DEFLATE body, adler32 footer ---
+        var z: [UInt8] = [0x78, 0x01]
+        if let deflated = rawDeflate(raw) {
+            z.append(contentsOf: deflated)
+        } else {
+            var i = 0
+            repeat {
+                let n = min(65535, raw.count - i)
+                let final: UInt8 = (i + n >= raw.count) ? 1 : 0
+                z.append(final)
+                z.append(UInt8(n & 0xFF)); z.append(UInt8((n >> 8) & 0xFF))
+                let inv = ~UInt16(n)
+                z.append(UInt8(inv & 0xFF)); z.append(UInt8((inv >> 8) & 0xFF))
+                if n > 0 { z.append(contentsOf: raw[i..<(i + n)]) }
+                i += n
+            } while i < raw.count
+        }
+        var a: UInt32 = 1, b: UInt32 = 0
+        for byte in raw {
+            a = (a &+ UInt32(byte)) % 65521
+            b = (b &+ a) % 65521
+        }
+        let adler = (b << 16) | a
+        z.append(contentsOf: be32(adler))
+
+        // --- chunks ---
+        var out: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        var ihdr = be32(UInt32(w)) + be32(UInt32(h))
+        ihdr += [8, 2, 0, 0, 0]           // bit depth 8, colour type 2 (RGB)
+        out += chunk("IHDR", ihdr)
+        out += chunk("IDAT", z)
+        out += chunk("IEND", [])
+
+        try Data(out).write(to: URL(fileURLWithPath: path))
+    }
+
+    /// Raw DEFLATE (no zlib wrapper) via the system Compression framework.
+    /// nil on any failure, including "it did not get smaller", so the caller
+    /// falls back to stored blocks and the file is still a valid PNG.
+    private static func rawDeflate(_ input: [UInt8]) -> [UInt8]? {
+        guard !input.isEmpty else { return nil }
+        let cap = input.count + input.count / 2 + 1024
+        var out = [UInt8](repeating: 0, count: cap)
+        let n = input.withUnsafeBufferPointer { src -> Int in
+            out.withUnsafeMutableBufferPointer { dst -> Int in
+                compression_encode_buffer(dst.baseAddress!, cap,
+                                          src.baseAddress!, input.count,
+                                          nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard n > 0, n < cap else { return nil }
+        return Array(out[0..<n])
+    }
+
+    private static func be32(_ v: UInt32) -> [UInt8] {
+        [UInt8((v >> 24) & 0xFF), UInt8((v >> 16) & 0xFF),
+         UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
+    }
+
+    private static let crcTable: [UInt32] = {
+        (0..<256).map { i -> UInt32 in
+            var c = UInt32(i)
+            for _ in 0..<8 { c = (c & 1) != 0 ? (0xEDB8_8320 ^ (c >> 1)) : (c >> 1) }
+            return c
+        }
+    }()
+
+    private static func crc32(_ bytes: [UInt8]) -> UInt32 {
+        var c: UInt32 = 0xFFFF_FFFF
+        for b in bytes { c = crcTable[Int((c ^ UInt32(b)) & 0xFF)] ^ (c >> 8) }
+        return c ^ 0xFFFF_FFFF
+    }
+
+    private static func chunk(_ type: String, _ payload: [UInt8]) -> [UInt8] {
+        let t = Array(type.utf8)
+        return be32(UInt32(payload.count)) + t + payload + be32(crc32(t + payload))
+    }
+}
+
+// ===========================================================================
+//  RUNTIME CONFIGURATION
+// ===========================================================================
+
+/// Dump / measurement knobs read from the ENVIRONMENT.
+///
+/// WHY ENVIRONMENT AND NOT FLAGS: `Options.swift` is owned by another agent in
+/// this build and rejects unknown arguments, so adding `--ascii` here would be
+/// a cross-file edit and a merge conflict. Every knob below is a pure
+/// pass-through to a typed field, so promoting them to real flags later is a
+/// mechanical change in `Options.parse` plus one line in `MeasureConfig.init`.
+/// The handoff carries the exact patch.
+struct MeasureConfig {
+    /// Run the scene's measurements even on a scene that declares none.
+    var force: Bool = false
+    /// Consecutive identical hashes required to call a field quiesced.
+    var quiesceN: Int = 8
+    /// Emit ASCII at the end of the run, downsampled to at most this many
+    /// character columns. 0 = off.
+    var asciiCols: Int = 0
+    var asciiRows: Int = 40
+    /// Exact interior region for the dumps: "x,y,w,h". nil = whole interior.
+    var region: (x: Int, y: Int, w: Int, h: Int)? = nil
+    /// Write a PNG to this path at the end of the run. nil = off.
+    var pngPath: String? = nil
+    /// Also write `<png>.NNNNNN.png` every N steps. 0 = only at the end.
+    /// NOTE: dumps can only happen at SAMPLED steps, so this rides on the
+    /// `--verify-every` cadence -- `GR_PNG_EVERY=1 --verify-every 500` gives a
+    /// frame every 500 steps, not every step.
+    var pngEvery: Int = 0
+    /// Long side of a PNG dump, in pixels.
+    var pngMaxDim: Int = 1024
+    /// Emit the per-step measurement lines, not just the summary.
+    var perStep: Bool = false
+    /// POSITIVE CONTROL for the leak counter. Shrinks the radius the LEAK check
+    /// treats as sealed, without touching the scene. A detector that has never
+    /// been seen to fire is not evidence of anything; `GR_SEAL_SHRINK=20` on
+    /// `--scene vessel` must report a large non-zero `escaped`, and if it
+    /// reports zero the instrument is broken, not the kernel.
+    var sealShrink: Int = 0
+
+    static func fromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment)
+    -> MeasureConfig {
+        var c = MeasureConfig()
+        func int(_ k: String) -> Int? { env[k].flatMap(Int.init) }
+        if let v = env["GR_MEASURE"], v != "0" { c.force = true }
+        if let v = env["GR_PER_STEP"], v != "0" { c.perStep = true }
+        if let v = int("GR_QUIESCE_N"), v >= 2 { c.quiesceN = v }
+        if let v = int("GR_ASCII"), v > 0 { c.asciiCols = v }
+        if let v = int("GR_ASCII_ROWS"), v > 0 { c.asciiRows = v }
+        if let v = env["GR_REGION"] {
+            let f = v.split(separator: ",").compactMap { Int($0) }
+            if f.count == 4 { c.region = (f[0], f[1], f[2], f[3]) }
+        }
+        if let v = env["GR_PNG"], !v.isEmpty { c.pngPath = v }
+        if let v = int("GR_PNG_EVERY"), v > 0 { c.pngEvery = v }
+        if let v = int("GR_PNG_MAXDIM"), v > 0 { c.pngMaxDim = v }
+        if let v = int("GR_SEAL_SHRINK"), v > 0 { c.sealShrink = v }
+        return c
+    }
+
+    var anyDump: Bool { asciiCols > 0 || pngPath != nil }
+
+    func describe() -> String {
+        "INFO measure force=\(force ? 1 : 0) quiesce_n=\(quiesceN) "
+        + "seal_shrink=\(sealShrink) "
+        + "ascii=\(asciiCols) png=\(pngPath ?? "-") png_every=\(pngEvery) "
+        + "region=" + (region.map { "\($0.x),\($0.y),\($0.w),\($0.h)" } ?? "full")
+        + " per_step=\(perStep ? 1 : 0)"
+        + "  (env: GR_MEASURE GR_PER_STEP GR_QUIESCE_N GR_ASCII GR_ASCII_ROWS"
+        + " GR_REGION GR_PNG GR_PNG_EVERY GR_PNG_MAXDIM)"
+    }
+}
+
+// ===========================================================================
+//  THE PER-SCENE MEASUREMENT RUN
+// ===========================================================================
+
+/// Accumulates every measurement a scene declares, one `observe` per sampled
+/// step, and prints the summary at the end.
+struct SceneProbe {
+    let kind: SceneKind
+    let geom: SceneGeometry
+    let wanted: SceneMeasurements
+    let config: MeasureConfig
+
+    private var quiesceMat: QuiesceDetector
+    private var quiesceByte: QuiesceDetector
+    private var traj = CountTrajectory()
+    private var worstLeak: LeakResult? = nil
+    private var worstLeakStep: UInt64 = 0
+    private var everLeaked: UInt64 = 0
+
+    init(kind: SceneKind, size: Int, config: MeasureConfig) {
+        self.kind = kind
+        self.geom = kind.geometry(size: size)
+        self.config = config
+        var w = kind.measurements
+        if config.force {
+            // Force mode: everything the geometry can support.
+            w.insert(.reaction)
+            if geomHasSeal(kind, size) { w.insert(.leak) }
+        }
+        self.wanted = w
+        self.quiesceMat = QuiesceDetector(threshold: config.quiesceN)
+        self.quiesceByte = QuiesceDetector(threshold: config.quiesceN)
+    }
+
+    /// The radius the LEAK check treats as sealed, after GR_SEAL_SHRINK.
+    private var sealRadius: Int? {
+        geom.seal.map { max(1, $0.r - config.sealShrink) }
+    }
+
+    /// Called once per sampled step, with the stats the verify pass already
+    /// computed (so the hash is not recomputed) and the live grid.
+    mutating func observe(grid: Grid, stats: VerifyStats, step: UInt64) -> [String] {
+        var out: [String] = []
+        quiesceMat.push(stats.matHash, step: step)
+        quiesceByte.push(stats.byteHash, step: step)
+        traj.push(stats.counts, step: step)
+
+        if wanted.contains(.leak), let s = geom.seal, let rad = sealRadius {
+            let v = GridView(grid)
+            let r = Measure.leak(v, cx: s.cx, cy: s.cy, r: rad)
+            if r.total > everLeaked {
+                everLeaked = r.total
+                worstLeak = r
+                worstLeakStep = step
+            }
+            if config.perStep || r.total > 0 { out.append(r.line(step: step)) }
+        }
+
+        // GR_PER_STEP turns the summary numbers into CONVERGENCE CURVES, which
+        // is what fitting a knob against a target needs: "repose settles at
+        // 34 degrees" is one number, "repose vs step" is the evidence.
+        if config.perStep {
+            let v = GridView(grid)
+            if wanted.contains(.repose) {
+                out.append("step=\(step) " + Measure.repose(
+                    v, material: geom.reposeMaterial,
+                    floorY: geom.floorY, yMin: geom.reposeY0).line())
+            }
+            if wanted.contains(.level), let b = geom.basin {
+                out.append("step=\(step) " + Measure.level(
+                    v, material: Int(GR_WATER),
+                    x0: b.x0, x1: b.x1, floorY: geom.floorY).line())
+            }
+            if wanted.contains(.order) {
+                out.append("step=\(step) "
+                           + Measure.order(v, expected: geom.orderTopToBottom).line())
+            }
+        }
+        return out
+    }
+
+    /// Final report. `grid` is the settled world.
+    func summary(grid: Grid) -> [String] {
+        var out: [String] = []
+        let v = GridView(grid)
+
+        out.append(quiesceMat.line(label: "mathash"))
+        out.append(quiesceByte.line(label: "bytehash"))
+
+        if wanted.contains(.repose) {
+            out.append(Measure.repose(v, material: geom.reposeMaterial,
+                                      floorY: geom.floorY,
+                                      yMin: geom.reposeY0).line())
+        }
+        if wanted.contains(.level), let b = geom.basin {
+            out.append(Measure.level(v, material: Int(GR_WATER),
+                                     x0: b.x0, x1: b.x1, floorY: geom.floorY).line())
+        }
+        if wanted.contains(.order) {
+            out.append(Measure.order(v, expected: geom.orderTopToBottom).line())
+        }
+        if wanted.contains(.leak), let s = geom.seal, let rad = sealRadius {
+            let now = Measure.leak(v, cx: s.cx, cy: s.cy, r: rad)
+            out.append(now.line(step: 0).replacingOccurrences(of: "LEAK step=0",
+                                                              with: "LEAK final"))
+            out.append("LEAK worst step=\(worstLeakStep) escaped=\(everLeaked) "
+                     + "seal_r=\(rad) "
+                     + "sealed_throughout=\(everLeaked == 0 ? 1 : 0)")
+        }
+        if wanted.contains(.reaction) {
+            out.append(contentsOf: traj.lines())
+        }
+        return out
+    }
+
+    // -- dumps --------------------------------------------------------------
+
+    func regionOrFull(_ n: Int) -> (x: Int, y: Int, w: Int, h: Int) {
+        config.region ?? (0, 0, n, n)
+    }
+
+    func asciiDump(grid: Grid) -> String? {
+        guard config.asciiCols > 0 else { return nil }
+        let v = GridView(grid)
+        let r = regionOrFull(v.n)
+        return Measure.ascii(v, x0: r.x, y0: r.y, w: r.w, h: r.h,
+                             maxCols: config.asciiCols, maxRows: config.asciiRows)
+    }
+
+    func pngDump(grid: Grid, path: String) -> String {
+        let v = GridView(grid)
+        let r = regionOrFull(v.n)
+        let img = Measure.raster(v, x0: r.x, y0: r.y, w: r.w, h: r.h,
+                                 maxDim: config.pngMaxDim)
+        do {
+            try Measure.writePNG(img.px, w: img.w, h: img.h, to: path)
+            return "PNG path=\(path) size=\(img.w)x\(img.h) "
+                 + "region=[\(r.x),\(r.y) \(r.w)x\(r.h)]"
+        } catch {
+            return "PNG path=\(path) ERROR=\(error)"
+        }
+    }
+}
+
+private func geomHasSeal(_ kind: SceneKind, _ size: Int) -> Bool {
+    kind.geometry(size: size).seal != nil
+}

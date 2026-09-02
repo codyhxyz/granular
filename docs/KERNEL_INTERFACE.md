@@ -85,8 +85,8 @@ Identical for every pass of every scheme. The host binds **all** of these on
 
 | Index | Binding | Contents |
 |---|---|---|
-| `buffer(0)` | `device uchar *src` | grid to read this pass |
-| `buffer(1)` | `device uchar *dst` | grid to write this pass |
+| `buffer(0)` | `device uchar4 *src` | grid to read this pass |
+| `buffer(1)` | `device uchar4 *dst` | grid to write this pass |
 | `buffer(2)` | `device uchar *intent` | one byte per cell of scratch |
 | `buffer(3)` | `constant GRUniforms &u` | uniforms, via `setBytes` |
 | `buffer(4)` | `device atomic_uint *dbg` | 16 counters, zeroed each step |
@@ -94,14 +94,16 @@ Identical for every pass of every scheme. The host binds **all** of these on
 | `texture(1)` | `texture2d<uint, access::read_write>` | view over `buffer(1)` |
 | `texture(2)` | `texture2d<uint, access::read_write>` | view over `buffer(2)` |
 
-The textures are `r8Uint` **linear texture views over the exact same bytes** as
-the buffers — created with `MTLBuffer.makeTexture(descriptor:offset:bytesPerRow:)`,
-zero copy, same physical pages, which is the unified-memory payoff. Use
-whichever view suits your kernel. Do not mix views of the *same* grid within one
-dispatch.
+**THE CELL IS FOUR BYTES** (`material | regA | regB | flags`, see
+`GranularShaderTypes.h`). The grid textures are `rgba8Uint` and the intent
+texture is `r8Uint`; all three are **linear texture views over the exact same
+bytes** as the buffers — created with
+`MTLBuffer.makeTexture(descriptor:offset:bytesPerRow:)`, zero copy, same
+physical pages, which is the unified-memory payoff. Use whichever view suits
+your kernel. Do not mix views of the *same* grid within one dispatch.
 
-`r8Uint` is an integer format: `tex.read(uint2(x, y)).r`. `sample()` does not
-exist for it and will not compile.
+Both are integer formats: `tex.read(uint2(x, y))`. `sample()` does not exist for
+them and will not compile.
 
 Texture width is `u.width` (the padded width), not `u.stride`.
 
@@ -109,11 +111,18 @@ Texture width is `u.width` (the padded width), not `u.stride`.
 
 ```
 padded width = padded height = size + 2 * halo
-stride       = padded width rounded up to the linear-texture alignment
+stride       = padded width IN CELLS, rounded up so that both
+               stride * 4 (rgba8Uint grid rows) and stride (r8Uint intent rows)
+               satisfy minimumLinearTextureAlignment
 ```
 
-At `--size 4096 --halo 16` on this machine: padded `4128 x 4128`, alignment 16,
-stride 4128, 16.25 MiB per grid, 48.75 MiB resident for all three.
+`u.stride` is **cells per row, not bytes**. `gr_index` returns a CELL index and
+is correct for both `uchar4 *grid` and `uchar *intent`, which share a geometry.
+
+At `--size 4096 --halo 16` on this machine: padded `4128 x 4128`, stride 4128
+cells, 65.0 MiB per grid buffer, 146.3 MiB resident for two grids plus intent.
+Re-derive rather than quoting: `--bench` prints the real numbers on its second
+`INFO` line.
 
 **Index with `gr_index(u, x, y)`, which is `y * u.stride + x`. Never
 `y * u.width + x`.** Stride and width differ whenever the padded width is not
@@ -122,7 +131,7 @@ already aligned. This is the single easiest way to silently corrupt the grid.
 ### The border
 
 A ring of `halo` cells (default 16, always even, always `>= chainDepth`) on all
-four sides is `GR_WALL`, is never dispatched over, and must never be written.
+four sides is `GR_STONE`, is never dispatched over, and must never be written.
 This buys, in one move:
 
 * every radius-`<= halo` read from an interior cell is in bounds;
@@ -249,18 +258,31 @@ One byte per cell, same geometry and stride as the grid.
 
 ```c
 GR_I_NONE 0
-GR_I_D    1   ( 0, +1) free      GR_I_D_S  6   ( 0, +1) swap
-GR_I_DL   2   (-1, +1) free      GR_I_DL_S 7   (-1, +1) swap
-GR_I_DR   3   (+1, +1) free      GR_I_DR_S 8   (+1, +1) swap
-GR_I_L    4   (-1,  0) free
-GR_I_R    5   (+1,  0) free
+code      = 1 + dir * GR_I_KINDS + kind        // 1 .. 24
+kind 0    GR_K_FREE    move into a void cell (or one provably vacating)
+kind 1    GR_K_SWAP    transpose with a displaceable occupant
+kind 2    GR_K_REACT   the move was BLOCKED and a reaction row fired
+
+dir  0 ( 0, +1) down        dir  4 (+1,  0) right
+dir  1 (-1, +1) down-left   dir  5 ( 0, -1) up
+dir  2 (+1, +1) down-right  dir  6 (-1, -1) up-left
+dir  3 (-1,  0) left        dir  7 (+1, -1) up-right
 ```
 
-Free and swap variants are **distinct codes on purpose**. Chain-through
-legality is the exact test `intent[down] == GR_I_D`. If a swap-down shared the
-code `GR_I_D`, a cell whose vacating is conditional would read as an
+Build and decode them with `gr_intent(dir, kind)` / `gr_intent_dir(code)` /
+`gr_intent_kind(code)`.
+
+The three kinds are **distinct codes on purpose**. Chain-through legality is the
+exact test `intent[down] == gr_intent(0, GR_K_FREE)`. If a swap or a reaction
+shared that code, a cell whose vacating is conditional would read as an
 unconditional vacate and mass would be destroyed. This is the most important
 encoding decision in the layout; do not collapse them.
+
+**Only direction 0's FREE code may be trusted as "provably vacating."** It is
+the unique class-0 slot in `pc_winner`, scanned first, so it always wins. A
+riser (`rises = 1`) moves along direction 5, which is scanned later and can
+lose, so no rule may depend on a riser vacating — and `pc_can_fall_chain` is
+restricted to `rises == 0` for exactly that reason.
 
 The host does **not** clear the intent buffer between steps. Propose is expected
 to rewrite it in full every step. If you early-out, write `GR_I_NONE` rather

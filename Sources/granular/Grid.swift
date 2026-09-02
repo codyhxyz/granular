@@ -4,6 +4,11 @@ import GranularShaderTypes
 
 /// Double-buffered grid storage plus the intent scratch buffer.
 ///
+/// THE CELL IS FOUR BYTES (GranularShaderTypes.h): `material:8 | regA:8 |
+/// regB:8 | flags:8`. On the Swift side that is a little-endian `UInt32` with
+/// the material in the low byte; on the Metal side it is a `uchar4`. The two
+/// are the same bytes.
+///
 /// UNIFIED MEMORY IS THE WHOLE POINT HERE. Every allocation is
 /// `.storageModeShared`, so:
 ///   * the CPU scene generator writes the initial state straight into the
@@ -12,24 +17,32 @@ import GranularShaderTypes
 ///     after `waitUntilCompleted` -- no readback, no synchronize, no copy;
 ///   * the renderer reads the same physical pages the compute kernel wrote.
 ///
-/// Each buffer additionally carries an `r8Uint` LINEAR TEXTURE VIEW over the
-/// identical bytes (`makeTexture(descriptor:offset:bytesPerRow:)`). Buffers and
-/// textures are therefore two views of one allocation, which is what lets the
-/// buffer-oriented Margolus scheme and the texture-oriented propose/commit
-/// scheme share one scaffold with no copies between them.
+/// Each buffer additionally carries a LINEAR TEXTURE VIEW over the identical
+/// bytes: `rgba8Uint` for the grids, `r8Uint` for the one-byte-per-cell intent
+/// scratch. Buffers and textures are two views of one allocation.
 final class Grid {
+    /// Bytes per cell in the grid buffers. The intent buffer is 1 byte/cell.
+    static let cellBytes = 4
+
     /// Interior edge length -- the number the bench reports.
     let size: Int
-    /// WALL ring thickness on every side.
+    /// STONE ring thickness on every side.
     let halo: Int
     /// Padded dimensions actually allocated.
     let width: Int
     let height: Int
-    /// Bytes per row. >= width, rounded up to satisfy linear-texture alignment.
-    /// Kernels index with y*stride + x.
+    /// CELLS per row (not bytes). >= width, rounded up so that both the
+    /// rgba8Uint grid view (stride * 4 bytes per row) and the r8Uint intent
+    /// view (stride bytes per row) are legally aligned. Kernels index with
+    /// y*stride + x, in CELLS.
     let stride: Int
 
+    /// Total cells in the padded allocation.
+    let cells: Int
+    /// Bytes in one grid buffer.
     let bytes: Int
+    /// Bytes in the intent buffer.
+    let intentBytes: Int
 
     /// grids[0] and grids[1] ping-pong. `current` indexes the live one.
     private(set) var grids: [MTLBuffer]
@@ -48,51 +61,67 @@ final class Grid {
         let w = size + 2 * halo
         let h = size + 2 * halo
 
-        // Linear textures need their bytesPerRow aligned. Round the row stride
-        // up rather than constraining --size, because the padded width
-        // (size + 2*halo) is generally not a nice multiple of anything.
-        let align = max(1, device.minimumLinearTextureAlignment(for: .r8Uint))
-        let rowStride = ((w + align - 1) / align) * align
-        let byteCount = rowStride * h
+        // Linear textures need their bytesPerRow aligned, and there are now TWO
+        // formats over the same geometry. Round the row stride (in cells) up to
+        // a common multiple so both views are legal, rather than constraining
+        // --size.
+        func gcd(_ a: Int, _ b: Int) -> Int { b == 0 ? a : gcd(b, a % b) }
+        let alignR8   = max(1, device.minimumLinearTextureAlignment(for: .r8Uint))
+        let alignRGBA = max(1, device.minimumLinearTextureAlignment(for: .rgba8Uint))
+        // stride cells must satisfy: stride % alignR8 == 0  (intent row bytes)
+        //                        and (stride * 4) % alignRGBA == 0 (grid row bytes)
+        let needRGBA = max(1, alignRGBA / gcd(alignRGBA, Grid.cellBytes))
+        let unit = alignR8 / gcd(alignR8, needRGBA) * needRGBA        // lcm
+        let rowStride = ((w + unit - 1) / unit) * unit
 
         self.size = size
         self.halo = halo
         self.width = w
         self.height = h
         self.stride = rowStride
-        self.bytes = byteCount
+        self.cells = rowStride * h
+        self.bytes = rowStride * h * Grid.cellBytes
+        self.intentBytes = rowStride * h
+
+        let gridByteCount = rowStride * h * Grid.cellBytes
+        let intentByteCount = rowStride * h
 
         // Locals only in these helpers -- nothing on `self` is readable until
         // every stored property is initialised.
-        func makeBuffer(_ label: String) throws -> MTLBuffer {
-            guard let b = device.makeBuffer(length: byteCount, options: .storageModeShared) else {
-                throw GRError("failed to allocate \(byteCount) bytes for \(label)")
+        func makeBuffer(_ label: String, _ length: Int) throws -> MTLBuffer {
+            guard let b = device.makeBuffer(length: length, options: .storageModeShared) else {
+                throw GRError("failed to allocate \(length) bytes for \(label)")
             }
             b.label = label
             return b
         }
 
-        let desc = MTLTextureDescriptor()
-        desc.textureType = .type2D
-        desc.pixelFormat = .r8Uint
-        desc.width = w
-        desc.height = h
-        desc.storageMode = .shared
-        desc.usage = [.shaderRead, .shaderWrite]
+        func descriptor(_ format: MTLPixelFormat) -> MTLTextureDescriptor {
+            let d = MTLTextureDescriptor()
+            d.textureType = .type2D
+            d.pixelFormat = format
+            d.width = w
+            d.height = h
+            d.storageMode = .shared
+            d.usage = [.shaderRead, .shaderWrite]
+            return d
+        }
 
-        func view(_ buf: MTLBuffer, _ label: String) throws -> MTLTexture {
-            guard let t = buf.makeTexture(descriptor: desc, offset: 0,
-                                          bytesPerRow: rowStride) else {
-                throw GRError("failed to create the r8Uint linear texture view for \(label) "
-                            + "(stride \(rowStride), alignment \(align))")
+        func view(_ buf: MTLBuffer, _ label: String,
+                  _ format: MTLPixelFormat, _ bytesPerRow: Int) throws -> MTLTexture {
+            guard let t = buf.makeTexture(descriptor: descriptor(format), offset: 0,
+                                          bytesPerRow: bytesPerRow) else {
+                throw GRError("failed to create the \(format) linear texture view for \(label) "
+                            + "(bytesPerRow \(bytesPerRow), r8 alignment \(alignR8), "
+                            + "rgba8 alignment \(alignRGBA))")
             }
             t.label = label
             return t
         }
 
-        let a = try makeBuffer("grid.A")
-        let b = try makeBuffer("grid.B")
-        let intentBuf = try makeBuffer("intent")
+        let a = try makeBuffer("grid.A", gridByteCount)
+        let b = try makeBuffer("grid.B", gridByteCount)
+        let intentBuf = try makeBuffer("intent", intentByteCount)
 
         guard let dbg = device.makeBuffer(length: MemoryLayout<UInt32>.stride * 16,
                                           options: .storageModeShared) else {
@@ -103,8 +132,11 @@ final class Grid {
         self.grids = [a, b]
         self.intent = intentBuf
         self.debug = dbg
-        self.gridTextures = [try view(a, "grid.A.tex"), try view(b, "grid.B.tex")]
-        self.intentTexture = try view(intentBuf, "intent.tex")
+        self.gridTextures = [
+            try view(a, "grid.A.tex", .rgba8Uint, rowStride * Grid.cellBytes),
+            try view(b, "grid.B.tex", .rgba8Uint, rowStride * Grid.cellBytes),
+        ]
+        self.intentTexture = try view(intentBuf, "intent.tex", .r8Uint, rowStride)
     }
 
     func swap() { current ^= 1 }
@@ -118,10 +150,15 @@ final class Grid {
         return (0..<16).map { p[$0] }
     }
 
-    /// Zero-copy CPU view of the live grid. Unified memory: this is the same
-    /// physical page the GPU just wrote.
-    func liveBytes() -> UnsafePointer<UInt8> {
-        UnsafePointer(grids[current].contents().bindMemory(to: UInt8.self, capacity: bytes))
+    /// Zero-copy CPU view of the live grid, as 32-bit cells. Unified memory:
+    /// this is the same physical page the GPU just wrote.
+    func liveCells() -> UnsafePointer<UInt32> {
+        UnsafePointer(grids[current].contents().bindMemory(to: UInt32.self, capacity: cells))
+    }
+
+    /// Mutable 32-bit view of grid buffer `i`. Used only by the scene builder.
+    func cellPointer(_ i: Int) -> UnsafeMutablePointer<UInt32> {
+        grids[i].contents().bindMemory(to: UInt32.self, capacity: cells)
     }
 
     func uniforms(step: UInt64, pass: Int, seed: UInt32, chainDepth: Int, doubleBuffer: Bool) -> GRUniforms {
@@ -139,5 +176,32 @@ final class Grid {
             chainDepth: UInt32(chainDepth),
             flags:      doubleBuffer ? UInt32(GR_FLAG_DOUBLE_BUFFER) : 0
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+//  Cell packing, CPU side. Mirror of the accessors in GranularCommon.h.
+// ---------------------------------------------------------------------------
+
+enum Cell {
+    @inline(__always)
+    static func pack(material: Int32, regA: UInt8 = 0, regB: UInt8 = 0, flags: UInt8 = 0) -> UInt32 {
+        UInt32(UInt8(truncatingIfNeeded: material))
+            | (UInt32(regA)  << 8)
+            | (UInt32(regB)  << 16)
+            | (UInt32(flags) << 24)
+    }
+
+    @inline(__always)
+    static func material(_ c: UInt32) -> Int { Int(c & UInt32(GR_MAT_MAX - 1)) }
+
+    /// Names in material-id order. Used by --verify's per-material counts.
+    static let names: [String] = [
+        "empty", "stone", "sand", "water", "oil",
+        "lava", "fire", "smoke", "steam", "plant",
+    ]
+
+    static func name(_ id: Int) -> String {
+        id < names.count ? names[id] : "unused\(id)"
     }
 }

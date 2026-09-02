@@ -2,29 +2,351 @@ import Foundation
 import Metal
 import GranularShaderTypes
 
-/// Deterministic initial world, a pure function of (size, seed).
-///
-/// A static grid benchmarks nothing, so this scene is built to keep moving for
-/// thousands of steps:
-///
-///   * a tall, narrow WATER column on the left that must collapse and then
-///     find its level rightward along the floor -- this is the O(L) lateral
-///     flow path, and it is what will expose a water rule that diffuses
-///     instead of flowing;
-///   * a SAND blob suspended high on the right that free-falls the full height
-///     of the world, so the chain-scan / multi-cell-fall paths get exercised;
-///   * a wide SAND slab across the top that rains down and has to build a rest
-///     angle on the floor and on the ledges;
-///   * WALL ledges and a basin divider, so sand piles against something and
-///     water is contained rather than running off the edge and settling flat
-///     in ten steps.
+/// Deterministic initial worlds, each a pure function of (scene, size, seed).
 ///
 /// Everything is written straight into the shared MTLBuffer the GPU will read.
 /// Unified memory: no staging allocation, no blit, no upload.
+///
+/// ---------------------------------------------------------------------------
+///  THE SCENE SET, AND WHAT EACH ONE IS FOR
+/// ---------------------------------------------------------------------------
+///
+///   default    STONE / SAND / WATER only. No material in it carries a reaction
+///              tag, so NO REACTION ROW CAN FIRE and per-material counts are
+///              exactly invariant. This is the scene the mass-conservation
+///              claim is made on, and it MUST stay reaction-free.
+///              Its bytes are frozen: step-0 mathash at size 256 seed 7 is
+///              0xd0cc59e93228733c and at size 512 seed 7 is 0x0f9a8e4cecee84c6.
+///
+///   mixed      The old `soup`: the default layout plus lava / oil / fire /
+///              plant pockets. Reactions fire. Kept because it is the cheapest
+///              end-to-end smoke test that the reaction path runs at all.
+///
+///   soup       Dense random mix at 92% occupancy over all ten materials.
+///              Maximal write contention and maximal reaction pressure; this is
+///              the conservation stress scene and the bench worst case.
+///
+///   pile       A hopper: a sand reservoir on a full-width stone shelf with a
+///              single small hole, draining as a stream onto a flat floor far
+///              below. Measures ANGLE OF REPOSE (PRD criterion 4).
+///
+///   tank       A 256-wide stone basin, water loaded entirely into the left
+///              third so levelling is actually exercised. Measures LEVELLING
+///              and QUIESCENCE (PRD criterion 5).
+///
+///   vessel     A sealed diamond drawn with SINGLE-CELL-THICK 45-degree walls
+///              (`|dx| + |dy| == R`), holding sand, water and oil. Consecutive
+///              wall cells touch only at their corners, and a diagonal move
+///              changes `|dx|+|dy|` by 0 or +-2 -- so a kernel without a
+///              lateral-passability guard steps straight from inside (R-1) to
+///              outside (R+1). This is the exact geometry that drained under
+///              the Margolus kernel while looking perfect. (PRD criterion 10.)
+///
+///   layers     Oil / water / sand loaded DELIBERATELY INVERTED inside a stone
+///              box. The sim has to re-sort them. Measures density ordering by
+///              mean-y per material (PRD criterion 6).
+///
+///   lavawater  A water pool with a lava blob dropped into it, under a lid.
+///              Measures the stone + steam reaction (PRD criterion 7).
+///
+///   oilfire    A connected body of oil in a sealed stone box with a small
+///              ignition source buried in it. Measures fire spread and burnout
+///              (PRD criterion 8).
+///
+///   garden     A plant bed with a water reservoir draining into it and an
+///              ignition source at the far end. Measures growth and burning
+///              (PRD criterion 9).
+///
+/// Scenes carry GEOMETRY (`SceneKind.geometry`) and a list of WHICH
+/// MEASUREMENTS APPLY (`SceneKind.measurements`), so `--verify` can report the
+/// right numbers without anyone hand-specifying a region on the command line.
+enum SceneKind: String, CaseIterable {
+    case standard
+    case mixed
+    case soup
+    case pile
+    case tank
+    case vessel
+    case layers
+    case lavawater
+    case oilfire
+    case garden
+
+    init?(argument: String) {
+        switch argument.lowercased() {
+        case "default", "standard":     self = .standard
+        case "mixed", "pockets", "react": self = .mixed
+        case "soup":                    self = .soup
+        case "pile", "repose":          self = .pile
+        case "tank", "basin":           self = .tank
+        case "vessel", "sealed", "diamond": self = .vessel
+        case "layers", "density":       self = .layers
+        case "lavawater", "lava-water", "quench": self = .lavawater
+        case "oilfire", "oil-fire", "burn": self = .oilfire
+        case "garden", "plant":         self = .garden
+        default: return nil
+        }
+    }
+
+    var name: String { self == .standard ? "default" : rawValue }
+
+    static let allNames = SceneKind.allCases.map(\.name).joined(separator: ", ")
+}
+
+// ---------------------------------------------------------------------------
+//  SCENE GEOMETRY -- what the measurement pass needs to know about a world.
+//  Every field is a pure function of `size`, so it can be recomputed anywhere
+//  without the grid.
+// ---------------------------------------------------------------------------
+
+struct SceneGeometry {
+    /// Interior y of the FIRST floor row. Interior rows [0, floorY) are the
+    /// playable column; a heap's height at column x is `floorY - topmostY`.
+    var floorY: Int
+    /// Interior column range a liquid level is measured across, if the scene
+    /// has a basin.
+    var basin: (x0: Int, x1: Int)?
+    /// Manhattan-disc seal: interior cell (x,y) is INSIDE iff
+    /// `abs(x-cx) + abs(y-cy) < r`. Every mobile cell starts inside and must
+    /// stay inside forever.
+    var seal: (cx: Int, cy: Int, r: Int)?
+    /// The material whose heap profile the repose measurement fits.
+    var reposeMaterial: Int = Int(GR_SAND)
+    /// First interior row the repose fit may look at. Everything above it is
+    /// out of the measured band. In `pile` this is the row under the hopper
+    /// shelf: a hopper on a flat shelf ARRESTS -- the residue on the shelf
+    /// stands at its own angle of repose around the hole and stops feeding --
+    /// and that stranded residue would otherwise be read as a 160-cell-tall
+    /// "peak" and destroy the fit.
+    var reposeY0: Int = 0
+    /// Materials whose vertical order is asserted, densest LAST.
+    /// `layers` expects oil above water above sand.
+    var orderTopToBottom: [Int] = []
+
+    static func flat(_ size: Int) -> SceneGeometry { SceneGeometry(floorY: size) }
+}
+
+struct SceneMeasurements: OptionSet {
+    let rawValue: Int
+    static let repose  = SceneMeasurements(rawValue: 1 << 0)
+    static let level   = SceneMeasurements(rawValue: 1 << 1)
+    static let leak    = SceneMeasurements(rawValue: 1 << 2)
+    static let order   = SceneMeasurements(rawValue: 1 << 3)
+    /// Per-material count trajectory (first -> last, min, max). For the
+    /// reaction scenes, where the counts moving IS the result.
+    static let reaction = SceneMeasurements(rawValue: 1 << 4)
+}
+
+extension SceneKind {
+
+    /// Floor thickness used by every scene that has a floor. Kept in one place
+    /// so `geometry()` and the painter cannot disagree.
+    static func floorHeight(_ n: Int) -> Int { max(3, n / 64) }
+    static func wallThickness(_ n: Int) -> Int { max(2, n / 128) }
+
+    func geometry(size n: Int) -> SceneGeometry {
+        let floorH = SceneKind.floorHeight(n)
+        switch self {
+        case .standard, .mixed:
+            // The default layout's floor is n/64 thick, not n/32.
+            return SceneGeometry(floorY: n - max(4, n / 64))
+        case .soup:
+            return .flat(n)
+        case .pile:
+            let s = SceneKind.pileShelf(n)
+            return SceneGeometry(floorY: n - floorH,
+                                 reposeMaterial: Int(GR_SAND),
+                                 reposeY0: s.y + s.h)
+        case .tank:
+            let b = SceneKind.tankBasin(n)
+            var g = SceneGeometry(floorY: n - floorH)
+            g.basin = (b.x0, b.x1)
+            return g
+        case .vessel:
+            var g = SceneGeometry(floorY: n)
+            let r = max(8, n * 35 / 100)
+            g.seal = (n / 2, n / 2, r)
+            return g
+        case .layers:
+            var g = SceneGeometry(floorY: n - floorH)
+            let b = SceneKind.boxInterior(n)
+            g.basin = (b.x0, b.x1)
+            g.orderTopToBottom = [Int(GR_OIL), Int(GR_WATER), Int(GR_SAND)]
+            return g
+        case .lavawater, .oilfire, .garden:
+            var g = SceneGeometry(floorY: n - floorH)
+            let b = SceneKind.boxInterior(n)
+            g.basin = (b.x0, b.x1)
+            return g
+        }
+    }
+
+    var measurements: SceneMeasurements {
+        switch self {
+        case .standard, .mixed: return []
+        case .soup:             return [.reaction]
+        case .pile:             return [.repose]
+        case .tank:             return [.level]
+        case .vessel:           return [.leak]
+        case .layers:           return [.order]
+        case .lavawater, .oilfire, .garden: return [.reaction]
+        }
+    }
+
+    /// The interior column range of the generic stone box used by layers /
+    /// lavawater / oilfire / garden.
+    static func boxInterior(_ n: Int) -> (x0: Int, x1: Int) {
+        let wall = wallThickness(n)
+        let x0 = n * 15 / 100
+        let x1 = n * 85 / 100
+        return (x0 + wall, x1 - wall)
+    }
+
+    /// The pile scene's hopper shelf: first row and thickness.
+    static func pileShelf(_ n: Int) -> (y: Int, h: Int) {
+        (n * 34 / 100, max(2, n / 128))
+    }
+
+    /// The tank's basin INTERIOR columns. 256 wide where the grid allows it,
+    /// because PRD criterion 5 names 256.
+    static func tankBasin(_ n: Int) -> (x0: Int, x1: Int) {
+        let wall = wallThickness(n)
+        let want = min(256, n - 4 * wall - 4)
+        let w = max(16, want)
+        let x0 = (n - w) / 2
+        return (x0, x0 + w)
+    }
+}
+
+// ---------------------------------------------------------------------------
+//  THE PAINTER
+// ---------------------------------------------------------------------------
+
+/// Interior-coordinate writer over the shared grid buffer. Every scene below is
+/// written through this; nothing else knows about halo or stride.
+///
+/// `put` is where the CELL FORMAT CONTRACT is honoured: regA is
+/// RANDOM-INITIALISED (per-grain colour and the decorrelating input to every
+/// probability roll), regB is ZERO, and flags carries an initial lateral
+/// preference. EMPTY is written as an all-zero cell so an empty world has one
+/// canonical byte pattern.
+private struct Canvas {
+    let p: UnsafeMutablePointer<UInt32>
+    let n: Int
+    let halo: Int
+    let stride: Int
+    let seed: UInt32
+
+    @inline(__always) func offset(_ x: Int, _ y: Int) -> Int {
+        (y + halo) * stride + (x + halo)
+    }
+
+    @inline(__always) static func cell(_ mat: Int32, _ x: Int, _ y: Int, _ seed: UInt32) -> UInt32 {
+        if mat == GR_EMPTY { return Cell.pack(material: GR_EMPTY) }
+        let h = Scene.hash3(UInt32(truncatingIfNeeded: x), UInt32(truncatingIfNeeded: y), seed)
+        let regA = UInt8(truncatingIfNeeded: h >> 7)
+        let flags: UInt8 = (h & 0x40) != 0 ? UInt8(truncatingIfNeeded: GR_F_FLOW) : 0
+        return Cell.pack(material: mat, regA: regA, regB: 0, flags: flags)
+    }
+
+    @inline(__always) func put(_ x: Int, _ y: Int, _ mat: Int32) {
+        guard x >= 0, x < n, y >= 0, y < n else { return }
+        p[offset(x, y)] = Canvas.cell(mat, x, y, seed)
+    }
+
+    /// Half-open rectangle, clipped to the interior.
+    func rect(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ mat: Int32) {
+        let ax0 = max(0, x0), ax1 = min(n, x1)
+        let ay0 = max(0, y0), ay1 = min(n, y1)
+        guard ax0 < ax1, ay0 < ay1 else { return }
+        for y in ay0..<ay1 {
+            let row = offset(0, y)
+            for x in ax0..<ax1 { p[row + x] = Canvas.cell(mat, x, y, seed) }
+        }
+    }
+
+    /// Rectangle filled to `percent` occupancy. A porous body starts moving
+    /// immediately instead of behaving like one rigid block.
+    func rect(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ mat: Int32,
+              percent: Int, salt: UInt32) {
+        let ax0 = max(0, x0), ax1 = min(n, x1)
+        let ay0 = max(0, y0), ay1 = min(n, y1)
+        guard ax0 < ax1, ay0 < ay1 else { return }
+        for y in ay0..<ay1 {
+            let row = offset(0, y)
+            for x in ax0..<ax1 {
+                let h = Scene.hash3(UInt32(truncatingIfNeeded: x),
+                                    UInt32(truncatingIfNeeded: y), seed &+ salt)
+                let m = (h % 100) < UInt32(percent) ? mat : GR_EMPTY
+                p[row + x] = Canvas.cell(m, x, y, seed)
+            }
+        }
+    }
+
+    func clearInterior() { rect(0, 0, n, n, GR_EMPTY) }
+
+    /// A hollow stone box: walls of thickness `t` on the left, right and bottom
+    /// of [x0,x1) x [y0,y1), optionally lidded.
+    func box(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, thickness t: Int, lid: Bool) {
+        rect(x0, y0, x0 + t, y1, GR_STONE)
+        rect(x1 - t, y0, x1, y1, GR_STONE)
+        rect(x0, y1 - t, x1, y1, GR_STONE)
+        if lid { rect(x0, y0, x1, y0 + t, GR_STONE) }
+    }
+
+    /// The single-cell-thick 45-degree ring `|dx| + |dy| == r`.
+    ///
+    /// Consecutive ring cells share only a CORNER. A 4-connected path from
+    /// inside to outside must land on the ring, but a DIAGONAL step changes
+    /// `|dx|+|dy|` by 0 or +-2, so an unguarded diagonal move goes from r-1
+    /// straight to r+1. That is the leak this scene exists to catch.
+    func manhattanRing(cx: Int, cy: Int, r: Int, _ mat: Int32) {
+        guard r > 0 else { return }
+        for d in 0...r {
+            let e = r - d
+            put(cx + d, cy + e, mat)
+            put(cx + d, cy - e, mat)
+            put(cx - d, cy + e, mat)
+            put(cx - d, cy - e, mat)
+        }
+    }
+
+    /// Fill the Manhattan disc `|dx| + |dy| <= rInner` restricted to rows
+    /// [y0, y1).
+    func manhattanFill(cx: Int, cy: Int, rInner: Int, y0: Int, y1: Int, _ mat: Int32) {
+        guard rInner >= 0 else { return }
+        for y in max(0, max(y0, cy - rInner))..<min(n, min(y1, cy + rInner + 1)) {
+            let span = rInner - abs(y - cy)
+            guard span >= 0 else { continue }
+            rect(cx - span, y, cx + span + 1, y + 1, mat)
+        }
+    }
+
+    func disc(cx: Int, cy: Int, r: Int, _ mat: Int32, percent: Int = 100, salt: UInt32 = 0) {
+        let r2 = r * r
+        for y in max(0, cy - r)..<min(n, cy + r + 1) {
+            let dy = y - cy
+            let row = offset(0, y)
+            for x in max(0, cx - r)..<min(n, cx + r + 1) {
+                let dx = x - cx
+                guard dx * dx + dy * dy <= r2 else { continue }
+                var m = mat
+                if percent < 100 {
+                    let h = Scene.hash3(UInt32(truncatingIfNeeded: x),
+                                        UInt32(truncatingIfNeeded: y), seed &+ salt)
+                    if (h % 100) >= UInt32(percent) { m = GR_EMPTY }
+                }
+                p[row + x] = Canvas.cell(m, x, y, seed)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+
 enum Scene {
 
-    /// Same mixing function as `gr_hash3` in GranularCommon.h, so CPU-side and
-    /// GPU-side jitter agree if a kernel ever needs to reproduce it.
+    /// Same mixing function as `gr_hash3` in GranularCommon.h.
     @inline(__always)
     static func hash3(_ x: UInt32, _ y: UInt32, _ s: UInt32) -> UInt32 {
         var h = (x &* 0x9E37_79B9) ^ (y &* 0x85EB_CA6B) ^ (s &* 0xC2B2_AE35)
@@ -34,19 +356,56 @@ enum Scene {
         return h
     }
 
-    static func generate(into grid: Grid, seed: UInt32) {
+    static func generate(into grid: Grid, seed: UInt32, kind: SceneKind = .standard) {
+        // The whole allocation starts as STONE. That covers the halo ring and
+        // the unused stride padding past `width` in one go, and means a kernel
+        // that wanders out of the interior hits immovable matter rather than
+        // the EMPTY that an accidental zero-fill would give it.
+        let base = grid.cellPointer(0)
+        let stoneCell = Cell.pack(material: GR_STONE)
+        for i in 0..<grid.cells { base[i] = stoneCell }
+
+        switch kind {
+        case .standard:  legacy(grid, base, seed, isMixed: false)
+        case .mixed:     legacy(grid, base, seed, isMixed: true)
+        default:
+            let c = Canvas(p: base, n: grid.size, halo: grid.halo,
+                           stride: grid.stride, seed: seed)
+            switch kind {
+            case .soup:      soup(c)
+            case .pile:      pile(c)
+            case .tank:      tank(c)
+            case .vessel:    vessel(c)
+            case .layers:    layers(c)
+            case .lavawater: lavawater(c)
+            case .oilfire:   oilfire(c)
+            case .garden:    garden(c)
+            case .standard, .mixed: break
+            }
+        }
+
+        // The back buffer starts as an exact copy. A ping-pong scheme whose
+        // first pass fails to write some cell then reveals itself as a checksum
+        // drift rather than as a screenful of garbage.
+        memcpy(grid.grids[1].contents(), grid.grids[0].contents(), grid.bytes)
+
+        // propose writes every intent byte every step, but the HALO is never
+        // dispatched over, so its intent bytes are read by commit and never
+        // written. They must be GR_I_NONE forever.
+        memset(grid.intent.contents(), Int32(GR_I_NONE), grid.intentBytes)
+    }
+
+    // -----------------------------------------------------------------------
+    //  default / mixed -- BYTE-FROZEN. Do not restructure this loop; the
+    //  default scene's step-0 hashes are a published baseline.
+    // -----------------------------------------------------------------------
+
+    private static func legacy(_ grid: Grid, _ base: UnsafeMutablePointer<UInt32>,
+                               _ seed: UInt32, isMixed: Bool) {
         let n = grid.size
         let halo = grid.halo
         let stride = grid.stride
 
-        // The whole allocation starts as WALL. That covers the halo ring and
-        // the unused stride padding past `width` in one go, and means a kernel
-        // that wanders out of the interior hits immovable matter rather than
-        // the EMPTY that an accidental zero-fill would give it.
-        let base = grid.grids[0].contents().bindMemory(to: UInt8.self, capacity: grid.bytes)
-        memset(base, Int32(GR_WALL), grid.bytes)
-
-        // --- layout, all derived from n so any --size gives the same scene ---
         let groundH   = max(4, n / 64)
         let floorY    = n - groundH
 
@@ -68,12 +427,22 @@ enum Scene {
         let blobR     = n * 13 / 100
         let blobR2    = blobR * blobR
 
-        // Three ledges for sand to pile on and water to spill around.
         let ledges: [(x0: Int, x1: Int, y0: Int, h: Int)] = [
             (n * 30 / 100, n * 52 / 100, n * 46 / 100, max(2, n / 256)),
             (n * 58 / 100, n * 88 / 100, n * 60 / 100, max(2, n / 256)),
             (n * 12 / 100, n * 34 / 100, n * 74 / 100, max(2, n / 256)),
         ]
+
+        let lavaX0 = n * 24 / 100, lavaX1 = n * 40 / 100
+        let lavaY0 = n * 84 / 100, lavaY1 = floorY
+        let oilX0  = n * 60 / 100, oilX1  = n * 78 / 100
+        let oilY0  = n * 62 / 100, oilY1  = n * 68 / 100
+        let fireX0 = n * 62 / 100, fireX1 = n * 66 / 100
+        let fireY0 = n * 69 / 100, fireY1 = n * 72 / 100
+        let plantX0 = n * 84 / 100, plantX1 = n * 94 / 100
+        let plantY0 = floorY - max(2, n / 64), plantY1 = floorY
+
+        let isSoup = isMixed
 
         DispatchQueue.concurrentPerform(iterations: n) { iy in
             let rowBase = (iy + halo) * stride + halo
@@ -83,9 +452,9 @@ enum Scene {
                 var mat: Int32 = GR_EMPTY
 
                 if iy >= floorY {
-                    mat = GR_WALL
+                    mat = GR_STONE
                 } else if ix >= dividerX && ix < dividerX + dividerW && iy >= dividerY0 {
-                    mat = GR_WALL
+                    mat = GR_STONE
                 } else {
                     var onLedge = false
                     for l in ledges where ix >= l.x0 && ix < l.x1 && iy >= l.y0 && iy < l.y0 + l.h {
@@ -93,12 +462,22 @@ enum Scene {
                         break
                     }
                     if onLedge {
-                        mat = GR_WALL
+                        mat = GR_STONE
+                    } else if isSoup && ix >= plantX0 && ix < plantX1
+                                     && iy >= plantY0 && iy < plantY1 {
+                        mat = GR_PLANT
+                    } else if isSoup && ix >= lavaX0 && ix < lavaX1
+                                     && iy >= lavaY0 && iy < lavaY1 {
+                        mat = GR_LAVA
+                    } else if isSoup && ix >= oilX0 && ix < oilX1
+                                     && iy >= oilY0 && iy < oilY1 {
+                        mat = GR_OIL
+                    } else if isSoup && ix >= fireX0 && ix < fireX1
+                                     && iy >= fireY0 && iy < fireY1 {
+                        mat = GR_FIRE
                     } else if ix >= waterX0 && ix < waterX1 && iy >= waterY0 && iy < floorY {
                         mat = GR_WATER
                     } else if ix >= slabX0 && ix < slabX1 && iy >= slabY0 && iy < slabY1 {
-                        // 85% fill: a porous slab starts moving immediately
-                        // instead of behaving like one rigid block.
                         let h = hash3(UInt32(ix), uy, seed &+ 0x51)
                         mat = (h % 100) < 85 ? GR_SAND : GR_EMPTY
                     } else {
@@ -110,25 +489,297 @@ enum Scene {
                     }
                 }
 
-                var cell = UInt8(truncatingIfNeeded: mat)
+                var regA: UInt8 = 0
+                var flags: UInt8 = 0
                 if mat != GR_EMPTY {
                     let h = hash3(UInt32(ix), uy, seed)
-                    // bits [7:3] static colour jitter
-                    cell |= UInt8(truncatingIfNeeded: (h >> 7) & UInt32(GR_TINT_MASK)) << UInt8(GR_TINT_SHIFT)
-                    // bit [2] initial lateral preference, water only
-                    if mat == GR_WATER && (h & 0x40) != 0 {
-                        cell |= UInt8(truncatingIfNeeded: GR_FLOW_BIT)
-                    }
+                    regA = UInt8(truncatingIfNeeded: h >> 7)
+                    if (h & 0x40) != 0 { flags = UInt8(truncatingIfNeeded: GR_F_FLOW) }
                 }
-                base[rowBase + ix] = cell
+                base[rowBase + ix] = Cell.pack(material: mat, regA: regA, regB: 0, flags: flags)
             }
         }
+    }
 
-        // The back buffer starts as an exact copy. A ping-pong scheme whose
-        // first pass fails to write some cell then reveals itself as a
-        // checksum drift rather than as a screenful of garbage, and an
-        // in-place scheme is unaffected either way.
-        memcpy(grid.grids[1].contents(), grid.grids[0].contents(), grid.bytes)
-        memset(grid.intent.contents(), Int32(GR_I_NONE), grid.bytes)
+    // -----------------------------------------------------------------------
+    //  soup -- 92% occupancy, all ten materials, no free space to relax into.
+    //  Written in parallel because it is the whole grid and it is the scene the
+    //  bench uses at 4096 for the worst case.
+    // -----------------------------------------------------------------------
+
+    /// Cumulative weights over the ten materials, in permille of the OCCUPIED
+    /// cells. Sand and water dominate so the scene is mostly a granular/liquid
+    /// contention test; the rest are present in enough quantity that every
+    /// reaction row fires within a few steps.
+    private static let soupTable: [(cum: UInt32, mat: Int32)] = [
+        (300, GR_SAND), (580, GR_WATER), (700, GR_OIL), (780, GR_STONE),
+        (860, GR_LAVA), (910, GR_PLANT), (940, GR_FIRE), (970, GR_SMOKE),
+        (1000, GR_STEAM),
+    ]
+
+    private static func soup(_ c: Canvas) {
+        let n = c.n, halo = c.halo, stride = c.stride, seed = c.seed
+        let p = c.p
+        let table = soupTable
+        DispatchQueue.concurrentPerform(iterations: n) { y in
+            let row = (y + halo) * stride + halo
+            for x in 0..<n {
+                let h = hash3(UInt32(truncatingIfNeeded: x),
+                              UInt32(truncatingIfNeeded: y), seed &+ 0x5007)
+                var mat: Int32 = GR_EMPTY
+                if (h % 100) < 92 {
+                    let pick = (h >> 9) % 1000
+                    mat = table.first(where: { pick < $0.cum })?.mat ?? GR_SAND
+                }
+                p[row + x] = Canvas.cell(mat, x, y, seed)
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    //  pile -- the repose instrument.
+    //
+    //  A full-width stone shelf with ONE small hole, a sand reservoir sitting on
+    //  it, and a long drop to a flat floor. The hole makes the sand arrive as a
+    //  stream from a point source, which is what produces a cone with a
+    //  well-defined slope instead of a collapsed block.
+    // -----------------------------------------------------------------------
+
+    private static func pile(_ c: Canvas) {
+        let n = c.n
+        c.clearInterior()
+
+        let floorH = SceneKind.floorHeight(n)
+        let floorY = n - floorH
+        c.rect(0, floorY, n, n, GR_STONE)
+
+        let shelf = SceneKind.pileShelf(n)
+        let shelfY = shelf.y, shelfH = shelf.h
+        c.rect(0, shelfY, n, shelfY + shelfH, GR_STONE)
+
+        // One aperture, centred. Small enough to be a point source, wide enough
+        // that the reservoir drains inside a few thousand steps.
+        let holeW = max(3, n / 128)
+        let holeX = (n - holeW) / 2
+        c.rect(holeX, shelfY, holeX + holeW, shelfY + shelfH, GR_EMPTY)
+
+        // The reservoir: TALL AND NARROW. A wide flat layer on a flat shelf
+        // arrests -- once the crater around the hole reaches the angle of
+        // repose the sand stops feeding, and whatever is outside that crater
+        // never drains. Keeping the reservoir barely wider than its own repose
+        // crater puts ~90% of the sand on the floor instead of leaving it
+        // stranded up top.
+        let resW  = max(6, n * 12 / 100)
+        let resX0 = (n - resW) / 2
+        let resH  = max(8, n * 30 / 100)
+        let wall  = SceneKind.wallThickness(n)
+        c.rect(resX0 - wall, shelfY - resH, resX0, shelfY, GR_STONE)
+        c.rect(resX0 + resW, shelfY - resH, resX0 + resW + wall, shelfY, GR_STONE)
+        c.rect(resX0, shelfY - resH, resX0 + resW, shelfY, GR_SAND)
+    }
+
+    // -----------------------------------------------------------------------
+    //  tank -- levelling and quiescence. All the water starts in the LEFT third
+    //  of the basin, so a scheme that cannot transport laterally fails visibly.
+    // -----------------------------------------------------------------------
+
+    private static func tank(_ c: Canvas) {
+        let n = c.n
+        c.clearInterior()
+
+        let floorH = SceneKind.floorHeight(n)
+        let floorY = n - floorH
+        c.rect(0, floorY, n, n, GR_STONE)
+
+        let wall = SceneKind.wallThickness(n)
+        let b = SceneKind.tankBasin(n)
+        let basinTop = max(wall, floorY - max(16, n * 60 / 100))
+
+        c.rect(b.x0 - wall, basinTop, b.x0, floorY, GR_STONE)
+        c.rect(b.x1, basinTop, b.x1 + wall, floorY, GR_STONE)
+
+        // 55% of the basin's volume, all of it stacked in the left third.
+        let basinH = floorY - basinTop
+        let volume = (b.x1 - b.x0) * basinH * 55 / 100
+        let loadW  = max(1, (b.x1 - b.x0) / 3)
+        let loadH  = min(basinH, volume / loadW)
+        c.rect(b.x0, floorY - loadH, b.x0 + loadW, floorY, GR_WATER)
+    }
+
+    // -----------------------------------------------------------------------
+    //  vessel -- the leak probe. See the doc comment on manhattanRing.
+    // -----------------------------------------------------------------------
+
+    private static func vessel(_ c: Canvas) {
+        let n = c.n
+        c.clearInterior()
+
+        let cx = n / 2, cy = n / 2
+        let r = max(8, n * 35 / 100)
+        c.manhattanRing(cx: cx, cy: cy, r: r, GR_STONE)
+
+        // Three non-reacting mobile materials, loaded in the WRONG density
+        // order so they churn against the walls for the whole run instead of
+        // settling in twenty steps and sitting still.
+        //   band 1 (top)    sand   -- densest, has to fall through everything
+        //   band 2 (middle) oil    -- lightest, has to rise through everything
+        //   band 3 (bottom) water
+        let inner = r - 2
+        let top   = cy - inner
+        let h     = 2 * inner
+        c.manhattanFill(cx: cx, cy: cy, rInner: inner,
+                        y0: top + h * 20 / 100, y1: top + h * 45 / 100, GR_SAND)
+        c.manhattanFill(cx: cx, cy: cy, rInner: inner,
+                        y0: top + h * 45 / 100, y1: top + h * 70 / 100, GR_OIL)
+        c.manhattanFill(cx: cx, cy: cy, rInner: inner,
+                        y0: top + h * 70 / 100, y1: top + h,            GR_WATER)
+    }
+
+    // -----------------------------------------------------------------------
+    //  layers -- density ordering, loaded inverted.
+    // -----------------------------------------------------------------------
+
+    private static func layers(_ c: Canvas) {
+        let n = c.n
+        c.clearInterior()
+
+        let floorH = SceneKind.floorHeight(n)
+        let floorY = n - floorH
+        c.rect(0, floorY, n, n, GR_STONE)
+
+        let wall = SceneKind.wallThickness(n)
+        let bx0 = n * 15 / 100, bx1 = n * 85 / 100
+        let boxTop = n * 10 / 100
+        c.rect(bx0, boxTop, bx0 + wall, floorY, GR_STONE)
+        c.rect(bx1 - wall, boxTop, bx1, floorY, GR_STONE)
+
+        let ix0 = bx0 + wall, ix1 = bx1 - wall
+        let innerH = floorY - boxTop
+        let band = innerH / 5
+
+        // INVERTED on purpose: sand on top, water in the middle, oil at the
+        // bottom. Correct behaviour is a full inversion of this stack.
+        c.rect(ix0, floorY - band,     ix1, floorY,             GR_OIL)
+        c.rect(ix0, floorY - 2 * band, ix1, floorY - band,      GR_WATER)
+        c.rect(ix0, floorY - 3 * band, ix1, floorY - 2 * band,  GR_SAND)
+    }
+
+    // -----------------------------------------------------------------------
+    //  lavawater -- the quench reaction.
+    // -----------------------------------------------------------------------
+
+    private static func lavawater(_ c: Canvas) {
+        let n = c.n
+        c.clearInterior()
+
+        let floorH = SceneKind.floorHeight(n)
+        let floorY = n - floorH
+        c.rect(0, floorY, n, n, GR_STONE)
+
+        let wall = SceneKind.wallThickness(n)
+        let bx0 = n * 15 / 100, bx1 = n * 85 / 100
+        let boxTop = n * 8 / 100
+        // Lidded: steam is a riser and would otherwise leave the measured
+        // region entirely, which makes "steam returns to water" untestable.
+        c.rect(bx0, boxTop, bx0 + wall, floorY, GR_STONE)
+        c.rect(bx1 - wall, boxTop, bx1, floorY, GR_STONE)
+        c.rect(bx0, boxTop, bx1, boxTop + wall, GR_STONE)
+
+        let ix0 = bx0 + wall, ix1 = bx1 - wall
+        let poolH = (floorY - boxTop) * 45 / 100
+        c.rect(ix0, floorY - poolH, ix1, floorY, GR_WATER)
+
+        // A lava blob suspended above the pool. It arrives as a falling body,
+        // so the first contact is lava-into-water (the tag row) and the later
+        // contacts are water-onto-lava (the specific row): both rows fire.
+        let cx = (ix0 + ix1) / 2
+        let r = max(4, n * 9 / 100)
+        c.disc(cx: cx, cy: floorY - poolH - 2 * r, r: r, GR_LAVA)
+    }
+
+    // -----------------------------------------------------------------------
+    //  oilfire -- spread and burnout.
+    //
+    //  THE BOX IS FULL TO THE LID, AND THAT IS NOT DECORATION. A reaction is a
+    //  FAILED MOVE (PRINCIPLES 5): the kernel only probes its neighbours for a
+    //  reaction row once every rung of the ladder has been refused. FIRE is a
+    //  riser and OIL is DENSER than fire, so a fire cell inside an oil body can
+    //  always rise -- it moves, so it never probes, so it never ignites
+    //  anything. Fire only becomes reactive when it is genuinely stuck.
+    //
+    //  Filling the box to the ceiling makes exactly that happen: the ignition
+    //  cell rises to the underside of the stone lid, where up / up-left /
+    //  up-right are non-displaceable stone and both laterals are oil rather
+    //  than void. Stuck -> probe -> the (FIRE, FLAMMABLE) row fires on the oil
+    //  below it, and the burn front walks down through the body.
+    //
+    //  If this scene reports no spread, that is a statement about the TABLE
+    //  (fire's density relative to its fuel), not about the scene.
+    // -----------------------------------------------------------------------
+
+    private static func oilfire(_ c: Canvas) {
+        let n = c.n
+        c.clearInterior()
+
+        let floorH = SceneKind.floorHeight(n)
+        let floorY = n - floorH
+        c.rect(0, floorY, n, n, GR_STONE)
+
+        let wall = SceneKind.wallThickness(n)
+        let bx0 = n * 15 / 100, bx1 = n * 85 / 100
+        let boxTop = n * 25 / 100
+        c.rect(bx0, boxTop, bx0 + wall, floorY, GR_STONE)
+        c.rect(bx1 - wall, boxTop, bx1, floorY, GR_STONE)
+        c.rect(bx0, boxTop, bx1, boxTop + wall, GR_STONE)
+
+        let ix0 = bx0 + wall, ix1 = bx1 - wall
+        let iy0 = boxTop + wall
+        c.rect(ix0, iy0, ix1, floorY, GR_OIL)
+
+        // One ignition point, at the far left, packed against the lid.
+        let ig = max(2, n / 64)
+        c.rect(ix0, iy0, ix0 + ig, iy0 + ig, GR_FIRE)
+    }
+
+    // -----------------------------------------------------------------------
+    //  garden -- growth and burning.
+    // -----------------------------------------------------------------------
+
+    private static func garden(_ c: Canvas) {
+        let n = c.n
+        c.clearInterior()
+
+        let floorH = SceneKind.floorHeight(n)
+        let floorY = n - floorH
+        c.rect(0, floorY, n, n, GR_STONE)
+
+        let wall = SceneKind.wallThickness(n)
+        let bx0 = n * 15 / 100, bx1 = n * 85 / 100
+        let boxTop = n * 20 / 100
+        c.rect(bx0, boxTop, bx0 + wall, floorY, GR_STONE)
+        c.rect(bx1 - wall, boxTop, bx1, floorY, GR_STONE)
+        c.rect(bx0, boxTop, bx1, boxTop + wall, GR_STONE)
+
+        let ix0 = bx0 + wall, ix1 = bx1 - wall
+        let w = ix1 - ix0
+        let bedTop = floorY - max(4, (floorY - boxTop) * 35 / 100)
+
+        // Plant bed in the middle half of the box, standing on the floor.
+        let pX0 = ix0 + w / 4, pX1 = ix1 - w / 4
+        c.rect(pX0, bedTop, pX1, floorY, GR_PLANT)
+
+        // Water reservoir on the LEFT, resting directly against the bed so
+        // growth (when it exists) has a wet face from step 0.
+        c.rect(ix0, bedTop, pX0, floorY, GR_WATER)
+
+        // Ignition BURIED IN the far end of the bed, not resting beside it.
+        // A reaction is a failed move: fire that can rise does not probe its
+        // neighbours at all. PLANT is static and NOT displaceable, so a fire
+        // cell walled in by plant on every side has every rung refused and is
+        // forced to probe -- which is the condition the (FIRE, FLAMMABLE) row
+        // keys on. Fire parked in the open air beside the bed would simply
+        // float away without ever igniting anything.
+        let ig = max(2, n / 64)
+        c.rect(pX1 - 2 * ig, bedTop + ig, pX1 - ig, bedTop + 2 * ig, GR_FIRE)
     }
 }

@@ -48,6 +48,17 @@ enum Scheme: String, CaseIterable {
         allCases.map(\.name).joined(separator: ", ")
     }
 
+    /// Schemes that still compile and dispatch but do not simulate anything.
+    /// Say so LOUDLY on every run rather than letting a flat checksum read as
+    /// a correctness result.
+    static func warnIfUnsupported(_ s: Scheme) {
+        if s == .margolus {
+            print("WARN scheme=margolus status=unsupported "
+                + "reason=not_ported_to_32bit_cell effect=identity_no_op "
+                + "see=Sources/granular/Kernels/Margolus.metal")
+        }
+    }
+
     /// Does this scheme write into a separate destination grid?
     /// Margolus is the exception: in-place unless --double-buffer.
     func usesDoubleBuffer(forced: Bool) -> Bool {

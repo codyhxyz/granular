@@ -1,0 +1,1077 @@
+//
+//  Materials.h -- THE DATA. Two tables, no code.
+//
+//  This file is the CONTENT of the game. Every material and every reaction the
+//  player can observe is a row below. There is no material logic anywhere else:
+//  ProposeCommit.metal contains zero branches on material id (PRD criterion 14).
+//
+//  Clean-room: invented for this project from first principles. No table,
+//  constant, colour or ordering was taken from any GPL falling-sand
+//  implementation. The density column is a rank over textbook bulk densities;
+//  nothing else has a real-world source at all.
+//
+//  ==========================================================================
+//  VALUE DISCIPLINE (PRINCIPLES 12 / PRD criterion 15)
+//  ==========================================================================
+//  Every number below carries one of three annotations, and any number that
+//  could not carry one was deleted rather than guessed:
+//
+//    /* rank */          ORDINAL. Read only through `<` / `>`. Derived by
+//                        looking up real values, sorting, and DISCARDING the
+//                        magnitudes. Not tunable: changing a rank changes what
+//                        a material IS. The source values are in the density
+//                        table comment below.
+//
+//    /* ratio */         DIMENSIONLESS. A probability in [0,255] == [0,1], with
+//                        one family member pinned to the reference value. 255
+//                        ("always") and 0 ("never") are the two structural ends
+//                        of the family and are not tuning knobs -- 0 means the
+//                        transition does not exist for this material.
+//
+//    /* fitted:<AC> */   DIMENSIONAL. A rate or a duration. Cannot be derived;
+//                        it has to be FITTED against the named PRD acceptance
+//                        criterion with the measurement harness. Every one of
+//                        them carries the reasoning that produced it, in steps,
+//                        next to the number -- never "feels right".
+//
+//                        There are NO `TODO` fits left. Every dimensional value
+//                        below was swept over its whole range against a named
+//                        scene, and the measured curve is quoted next to the
+//                        number. Where a sweep showed that NO instrument in the
+//                        repository responds to a byte, the knob was NOT left as
+//                        a tuned-looking guess: it was pinned to a structural
+//                        end of its family and the fact is recorded here and in
+//                        the handoff. That happened five times, one of which
+//                        (OIL's lateralP) has since acquired an instrument and
+//                        a fit; the list is at the bottom of this comment.
+//
+//  Colour columns are exempt: the contract header calls them "presentation
+//  only", they are read by nothing but Render.metal, and they are marked
+//  /* presentation */.
+//
+//  ==========================================================================
+//  THE TIME BASE. EVERY DURATION BELOW IS IN SUB-STEPS; THIS CONVERTS THEM.
+//  ==========================================================================
+//  `Renderer.stepsPerFrame` in WindowMode.swift is 2, and the window runs at
+//  60 Hz, so the world advances at
+//
+//                       120 SUB-STEPS PER WALL-CLOCK SECOND.
+//
+//  That is the ONLY bridge between a probability byte and "watchable", and
+//  before this pass it was written down nowhere -- which is why several values
+//  below used to be justified as "~4 steps" with no statement of whether four
+//  steps is a blink or a minute. It is 33 ms. Every fit below quotes seconds as
+//  well as steps, and if stepsPerFrame ever changes, every duration here has to
+//  be re-read against the new rate (the RATIOS between them stay right).
+//
+//  ==========================================================================
+//  VALUES THAT COULD NOT BE FITTED, AND WHAT WAS DONE INSTEAD (PRD crit. 15)
+//  ==========================================================================
+//  Each of these was swept over its full range and NO number reported by any
+//  scene in the repository moved. Per PRINCIPLES 12 a knob with no rule behind
+//  it and no acceptance criterion in front of it is not a parameter, so each was
+//  pinned to a structural family value rather than left at a tuned-looking
+//  magnitude. All five are called out again at their rows. Entry 1 has since
+//  been fitted and is kept here as a record of the dead end, not as a warning.
+//
+//    1. OIL lateralP        -- NO LONGER ON THIS LIST, and the entry is kept so
+//                              nobody re-derives the dead end. It could not be
+//                              pinned (a real ordinal, viscosity, constrains it
+//                              from BOTH sides) and it had no instrument. It has
+//                              one now -- the tank levelling curve run with
+//                              water's lateralP set to the candidate oil value,
+//                              which is exact because oil and water differ in
+//                              exactly two columns and the tank reads neither.
+//                              Fitted to 128 against that curve; see the row for
+//                              the numbers AND for why the fit does not reach
+//                              the behavioural target.
+//    2. SMOKE toppleP/lateralP  swept 0/128/224/255, `oilfire` unmoved -> 255.
+//    3. STEAM toppleP/lateralP  same family, same argument           -> 255.
+//    4. STEAM / SMOKE decay p   the "soft tail" it claimed to buy was 0.3 steps
+//                              out of 96. Provably did nothing         -> 255.
+//    5. LAVA toppleP        -- swept 0/32/128/255 against `lavawater`: a <=10%
+//                              effect, entirely dominated by lateralP -> 255.
+//
+//  THOSE SWEEPS PREDATED THE LATERAL RUN (look/jump, RULE 1 in
+//  ProposeCommit.metal) that replaced the one-cell lateral rung, and a lateral
+//  move is now refused unless it is worth something, so a knob measured as dead
+//  under the old rule might have woken up. RE-RUN AGAINST THE NEW RULE, all of
+//  them, and the answers did not change:
+//
+//     OIL lateralP,  0/128/176/255 on `oilfire`: oil residue at step 3000 is
+//        357/347/391/465, fire peak 1081/1156/1086/1259. Non-monotone and ~1%
+//        of a 32534-cell pool -- decorrelation, not dispersion. (It is NOT
+//        bit-identical any more, which is why the old wording is gone; it is
+//        still not an instrument. The tank proxy at the row is.)
+//     SMOKE lateralP, 0/128/255 on `oilfire`: smoke peak 23907/24063/24159,
+//        oil residue 320/341/391. Same 1%, same conclusion.
+//     STEAM lateralP, 0/128/255 on `lavawater`: steam peak 238/209/230, stone
+//        made 1145/1097/1174, and water returns to exactly 18200 in all three.
+//        Non-monotone. Same conclusion.
+//
+//  So 2, 3 and 4 stay pinned at the structural family end, now on evidence that
+//  post-dates the rule change rather than on evidence that predates it. LAVA's
+//  toppleP (5) was independently re-confirmed from the other direction: the
+//  same knob is dead on the TANK too (255/128/64/32/16 all level at step 2500),
+//  so "the diagonal rung is not a viscosity knob" is a statement about the
+//  engine, not about lava.
+//
+//  AND ONE VALUE MOVED THE OTHER WAY: LAVA's lateralP WAS a fit against AC7,
+//  with a factor-of-two curve behind it, and the rule change KILLED that curve.
+//  Re-swept 8..192 on `lavawater`: terminal lava is 449-514 at every value,
+//  non-monotone, and the reaction stops by 25 s at every value. So it is a
+//  sixth entry on this list now rather than a fit -- see the LAVA row for the
+//  before/after tables and for what to reach for instead (the quench p).
+//
+//  And one edge with no instrument AT ALL: no scene ever brings LAVA into
+//  contact with a FLAMMABLE, so the (LAVA, FLAMMABLE) rows are unexercised.
+//  Swept 8/96/255 on `mixed`: bit-identical. That is a SCENE gap, not a data
+//  gap, and it is the single most valuable thing the scenes owner could add.
+//
+//  ==========================================================================
+//  WHAT IS LOAD-BEARING AND MUST SURVIVE RETUNING
+//  ==========================================================================
+//  * `isVoid` = 1 for EMPTY and NOTHING ELSE. The conservation argument in
+//    ProposeCommit.metal reads "a move into a void cell is unconditionally
+//    free"; a second void material silently duplicates matter.
+//  * `displaceable` = 0 for STONE, PLANT and FIRE. Static matter that other
+//    matter can swap through is not a wall, and every containment test fails.
+//  * Rows GR_MAT_COUNT .. GR_MAT_MAX-1 are UNUSED and must stay inert:
+//    ladder 0, displaceable 0, isVoid 0, tags 0. A corrupt material byte is
+//    masked into this range rather than indexing out of bounds, and it must
+//    land on something immovable and unreactive, not on a fake void.
+//  * The `default` scene contains STONE / SAND / WATER only. NO ROW BELOW MAY
+//    MATCH A (mover, blocker) PAIR DRAWN FROM {EMPTY, STONE, SAND, WATER}, or
+//    the scene stops being reaction-free and the per-material mass-conservation
+//    claim (PRD criterion 1) loses the world it is made on. Checked: every row
+//    names LAVA, FIRE, SMOKE, STEAM or PLANT on at least one side, and
+//    `--verify --scene default` reports reactions=0. Same for the `vessel`,
+//    `layers`, `tank` and `pile` instrument scenes: all four are reaction-free,
+//    so their leak / order / level / repose measurements are never contaminated
+//    by matter changing identity underneath them.
+//  * STONE and SAND appear on NO row in either column. That keeps
+//    gr_can_be_blocker() false for them, which is what keeps the commit pass off
+//    its 8-neighbour scan for every wall cell and every grain of sand.
+//
+//  ==========================================================================
+//  THE ONE COUPLING THAT IS NOT OBVIOUS: MOBILITY SUPPRESSES REACTIONS
+//  ==========================================================================
+//  PRINCIPLES 5: a reaction IS a failed move. The propose pass reaches the
+//  contact scan ONLY for a cell that emitted no movement intent at all.
+//  Therefore:
+//
+//      raising toppleP / lateralP makes a material react LESS OFTEN.
+//
+//  A material that can always move can never react. That is why FIRE below is
+//  ANCHORED (see the FIRE note) and why the gases' dispersion knobs and the
+//  reaction probabilities have to be fitted together, not one at a time. A cell
+//  that is geometrically boxed in -- the interior of a pool, the interior of a
+//  cloud -- reacts at the row's full `p`, because the rolls are never reached.
+//  A GR_LADDER_STATIC material is the limiting case: it never emits an intent,
+//  so it reaches the scan every single step. PLANT is one, and that is what
+//  makes it able to catch fire on its own account through the
+//  (FLAMMABLE, FIRE) and (FLAMMABLE, LAVA) rows rather than only being lit.
+//
+//  The scan itself probes all EIGHT neighbours, not the material's own ladder
+//  rungs, so a material's reach is independent of the directions it can move.
+//
+//  ==========================================================================
+//  WHAT THIS TABLE COSTS, MEASURED
+//  ==========================================================================
+//  Paired A/B against the 3-row placeholder table: two binaries built from the
+//  same tree, runs alternated so machine drift cancels. propose/commit, 2048^2,
+//  --steps 100 --warmup 20 --batch 8, min of 4.
+//
+//  RATIOS ONLY ARE QUOTABLE. `null_step` at 4096^2 read 0.2138 ms during this
+//  session against the 0.1345 ms calibration figure, so the machine was ~1.6x
+//  contended by the other agents and NONE of the absolute numbers here are
+//  comparable to FINDINGS.md.
+//
+//    scene     3 rows      12 rows     delta
+//    default   0.9819 ms   1.1232 ms   +14%   (no row can fire in this scene)
+//    soup      2.8222 ms   4.1190 ms   +46%   (maximum reaction pressure)
+//
+//  Split by pass on soup: propose +46%, commit +5%. It is almost entirely the
+//  propose pass, which is where the eight-neighbour contact scan lives. The
+//  kernel's candidate-row bitmask already did the big optimisation on the
+//  commit side; what is left is proportional to the number of CONTACT rows a
+//  reacting material's mask selects, so:
+//
+//      * decay rows are free to the scan (they are filtered out of the mask);
+//      * a material on no mover column -- SAND, STONE, SMOKE, STEAM, EMPTY --
+//        gets mask 0 and pays nothing at all;
+//      * the price is paid by WATER, OIL, LAVA, FIRE and PLANT, and it is paid
+//        per contact row they match.
+//
+//  That is the shape of the lever if the cost ever has to come down: fewer
+//  CONTACT rows on the busiest movers, not fewer materials and not fewer
+//  decay rows.
+//
+//  It is still a large margin. 4.12 ms at 2048^2 on the worst scene in the
+//  repository is 243 steps/sec against PRD criterion 11's 60, on a contended
+//  machine, before anyone fuses the two passes.
+//
+#ifndef GRANULAR_MATERIALS_H
+#define GRANULAR_MATERIALS_H
+
+#include "GranularShaderTypes.h"
+
+#ifdef __METAL_VERSION__
+    #define GR_TABLE constant
+#else
+    #define GR_TABLE static const
+#endif
+
+// ---------------------------------------------------------------------------
+//  A LADDER SHAPE THE CONTRACT DOES NOT NAME, BUILT FROM CONTRACT RUNG BITS.
+//
+//  ANCHORED = the four rungs that are PROBABILITY-GATED, and not the one that
+//  is not. The straight rung V is deterministic free-fall (PRINCIPLES 6): a
+//  material that owns V moves into any void neighbour along gravity,
+//  unconditionally, every step, forever -- no probability can slow it and no
+//  density can stop it, because void is always enterable.
+//
+//  Drop V and the whole of the material's mobility becomes toppleP/lateralP,
+//  which means it becomes TUNABLE, from "drifts a little" down to "never moves"
+//  at 0. That is the only shape in which a mobile-looking material can be made
+//  to stay where it was put. FIRE is the one material that needs it: see its
+//  row. Everything else either owns V or is genuinely static.
+//
+//  Note this is NOT about reacting: the propose pass probes all eight
+//  neighbours for a reaction regardless of ladder, so GR_LADDER_STATIC reacts
+//  as a mover perfectly well. It is only about not floating away.
+// ---------------------------------------------------------------------------
+#define GR_LADDER_ANCHORED (GR_RUNG_VL | GR_RUNG_VR | GR_RUNG_L | GR_RUNG_R)
+
+// ---------------------------------------------------------------------------
+//  TWO MORE LADDER SHAPES, AND THE ONE COLUMN THAT NOW SETS THE REPOSE ANGLE.
+//
+//  The contract's GR_LADDER_POWDER is [V, VL, VR] -- no lateral rung at all --
+//  and that is exactly why a sand pile used to settle at 45 degrees at EVERY
+//  value of toppleP. Read the long note on the SAND row below: the settled
+//  angle is a property of the RUNG SET, not of any probability, and with no
+//  lateral rung the steepest slope on which no grain has a legal move is 45.
+//
+//  So both classes below own the lateral rung, and they differ by ONE BIT:
+//
+//      GR_LADDER_GRANULAR   lateral LOOK GR_HOP_SHORT (2)  -> 26.57 degrees
+//      GR_LADDER_FLUID      lateral LOOK GR_HOP_LOOK  (256) ->  0.22 degrees
+//
+//  arctan(1/look). See "THE LATERAL RUN" in ProposeCommit.metal for the
+//  derivation, and note that it is the LOOK that sets the angle, never the
+//  JUMP -- the jump is a speed knob and cannot move a settled state at all.
+//  This is a RANK-like structural value, not a fitted one: it is read only as
+//  a rung length and there is no continuum between the two.
+//
+//  MEASURED, --scene pile --size 256 --seed 7, carried to a hash fixed point:
+//  26.35 degrees. Predicted arctan(1/2) = 26.57. The 0.2 is the staircase
+//  fitting a straight line to a profile that is only piecewise 1-in-2.
+// ---------------------------------------------------------------------------
+//  GR_LADDER_FLUID IS ALSO THE GAS CLASS. The contract's GR_LADDER_GAS was
+//  never a different rung set from GR_LADDER_LIQUID -- it is the same five
+//  rungs with `rises` set, and the sign is applied once, in gr_rung_dir(). So
+//  SMOKE and STEAM take GR_LADDER_FLUID with rises = 1 and there is no third
+//  macro. A gas reads "LOADED" as "something is underneath me", which is the
+//  same sentence with the sign applied, and is why a cloud still disperses.
+#define GR_LADDER_GRANULAR (GR_LADDER_POWDER | GR_RUNG_L | GR_RUNG_R)
+#define GR_LADDER_FLUID    (GR_LADDER_LIQUID | GR_RUNG_HOP)
+
+// ---------------------------------------------------------------------------
+//  THE PROPERTY TABLE.  One row per material id, sized GR_MAT_MAX.
+//
+//  Column order is fixed by GRMaterial in the frozen contract header:
+//     density, ladder, rises, displaceable, isVoid, toppleP, lateralP, tags,
+//     r, g, b, _pad
+//
+//  DENSITY IS A RANK (PRINCIPLES 12). Looked up, sorted, magnitudes discarded.
+//  Source values, kg/m^3, textbook bulk densities at the state each material is
+//  in:
+//
+//      rank  material  real value            note
+//        0   EMPTY     -- (void by contract)
+//        1   FIRE      ~0.23   flame gas at ~1500 K   lightest thing there is
+//        2   SMOKE     ~0.5    soot-laden gas ~600 K
+//        3   STEAM     0.60    saturated vapour, 373 K
+//        4   PLANT     ~700    green plant tissue / softwood
+//        5   OIL       ~900    light crude / vegetable oil
+//        6   WATER     1000    the reference
+//        7   SAND      2650    quartz GRAIN, not bulk -- a cell is one grain
+//        8   LAVA      2800    basaltic melt
+//        9   STONE     3000    solid basalt   (denser than its own melt: true)
+//
+//  The three consequences that are the game (all free, all pure rank):
+//      OIL < WATER   -> oil floats on water                    (PRD crit. 6)
+//      SAND > WATER  -> sand sinks through water               (PRD crit. 6)
+//      LAVA > WATER  -> water sits on lava and quenches it     (PRD crit. 7)
+//
+//  Two ranks are UNREAD by the engine and are recorded for honesty only:
+//  PLANT and FIRE are `displaceable = 0`, and pc_can_enter() rejects on
+//  displaceable BEFORE it compares density, so nothing ever asks how dense they
+//  are. STONE's rank is likewise unread. They still have to be right, because
+//  making any of them displaceable later must not silently reorder the world.
+// ---------------------------------------------------------------------------
+
+GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
+
+//  ---- 0  EMPTY -- the void. isVoid is 1 here and nowhere else. -------------
+    {   0 /* rank */, GR_LADDER_STATIC, 0, 1, 1,
+          0 /* ratio: never */,   0 /* ratio: never */, 0,
+         14,  14,  18,  0 },                            /* presentation */
+
+//  ---- 1  STONE -- the halo ring, the floor, and lava's product. ------------
+//  Not displaceable: this is what makes a vessel a vessel (PRD crit. 10).
+//  Appears on NO reaction row, in either column, on purpose: a stone wall that
+//  can be consumed is not a wall, and gr_can_be_blocker(STONE) staying false
+//  keeps the commit pass off the 8-neighbour scan for every wall cell.
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0,
+          0 /* ratio: never */,   0 /* ratio: never */, 0,
+         96,  94,  90,  0 },                            /* presentation */
+
+//  ---- 2  SAND -- the powder, and the only one. -----------------------------
+//
+//  ==========================================================================
+//  PRD CRITERION 4 IS MET NOW, AND NOT BY ANY VALUE IN THIS FILE. THE ANGLE
+//  MOVED WHEN THE LADDER MOVED. THE PREVIOUS VERSION OF THIS NOTE WAS A KERNEL
+//  BUG REPORT AND IT WAS RIGHT; THE KERNEL BUG IS FIXED.
+//  ==========================================================================
+//  What it used to say, and it was correct: the settled repose is the steepest
+//  slope on which NO grain has a legal move, a probability can only change the
+//  RATE a transition fires and never the SET of states in which none is legal,
+//  and for the contract's GR_LADDER_POWDER -- [V, VL, VR], no lateral rung --
+//  that slope is 45 degrees at every value of toppleP. Machined pyramid.
+//
+//  SAND NOW OWNS THE LATERAL RUNG (GR_LADDER_GRANULAR) with a LOOK of 2, and
+//  the settled slope is arctan(1/2) = 26.57 degrees. The old note said this was
+//  impossible -- "any non-zero lateralP on a powder makes every surface step
+//  decay and the pile flattens all the way to 0; 45 and 0 are the only two
+//  settled angles this ladder can produce" -- and that was true of the lateral
+//  rung AS IT THEN WAS, which entered any void neighbour. It no longer is: a
+//  lateral move must now be WORTH SOMETHING (the mover must be able to carry on
+//  falling from somewhere within its look, or be under load), and a grain on a
+//  1-in-2 staircase can see nowhere worth going. See RULE 1 and RULE 2 in
+//  ProposeCommit.metal. 0 degrees is what look = infinity gives, which is water.
+//
+//  MEASURED. --scene pile --size 256 --seed 7, REPOSE mean_deg, every run
+//  carried to a hash fixed point (16000 steps), toppleP held at 32. `base_w` is
+//  the width of the cone's footprint; the box interior is 254 wide, so a base_w
+//  approaching that means the cone has reached the walls and the flank fit has
+//  stopped measuring a cone at all:
+//
+//    lateralP  settled  base_w  quiesced_at (mat AND byte)   verdict
+//         0     44.72     92     7500      45 -- MACHINED PYRAMID, crit 4 fails
+//         4     26.37    131    20500      angle right, 171 s to settle
+//         8     26.32    131    11750      angle right, 98 s to settle
+//        16     26.40    131     7500      in the window
+//        32     26.35    132     5250      SHIPPED
+//        64     26.22    133     4250      in the window
+//       128     25.85    135     3500      in the window, edge of it
+//       192     24.76    137     3250      slumping: 1.8 deg off the structure
+//       224     23.79    172     3250      spilling: footprint +30%
+//       255     18.71    221     3250      cone is wall-to-wall; not a cone
+//
+//  THE WINDOW, WHICH IS THE THING TO KNOW BEFORE TOUCHING THIS BYTE:
+//
+//    LOWER EDGE = 0, and it is a cliff, not a slope. Zero is the contract's
+//    bare GR_LADDER_POWDER and gives 44.72 degrees; the FIRST non-zero value
+//    tested, 4, already gives 26.37. The angle is structural (look = 2), so the
+//    probability only decides HOW LONG the pile takes to find it: 4 needs 20500
+//    steps (171 s of watch time), 8 needs 11750 (98 s), 16 needs 7500 (63 s).
+//    The usable lower edge is therefore set by patience, not by angle, and it
+//    is about 16.
+//
+//    UPPER EDGE = about 128, and this one IS a slope. Above it the pile stops
+//    being a heap that happens to relax and starts being a liquid that happens
+//    to be granular: 192 has lost 1.8 degrees, 224 has spread its footprint by
+//    30%, and 255 flattens to 18.71 degrees wall to wall. THAT IS NOT A BOX
+//    ARTEFACT -- re-measured at --size 512, where the cone never touches a
+//    wall, lateralP 255 settles at 21.45 degrees against lateralP 32's 26.43.
+//    High rates let a grain keep taking productive moves through the transient
+//    and freeze the surface further down the staircase than the terminal
+//    condition requires.
+//
+//    So: usable window [16, 128], with [16, 64] holding the structural angle to
+//    within 0.2 degrees. 32 is shipped and sits in the middle of it.
+//
+//  THE SETTLED ANGLE IS ~26.4 AT EVERY USABLE VALUE, exactly as arctan(1/2)
+//  predicts, and it is 45 for nobody. Criterion 4 asks for "measurably not 45"
+//  and "settles to a fixed point": 26.35 degrees, and the fixed point is EXACT
+//  -- at --verify-every 1, the last step on which either the material hash or
+//  the byte hash changes is STEP 3446 (28.7 s), identical for both, and neither
+//  moves again for the remaining 12554 steps of the run. (The QUIESCE line
+//  reports 5250 for the same run: that detector needs 8 identical SAMPLES, so
+//  at --verify-every 250 it confirms 1750 steps after the fact. Quote 3446 as
+//  the fixed point and 5250 as the confirmation.)
+//
+//  toppleP IS NO LONGER THE ANGLE KNOB AND MUST NOT BE QUOTED AS ONE. Swept at
+//  lateralP = 32, same scene: settled 26.25 / 26.44 / 26.35 / 26.54 / 26.44 /
+//  26.40 at toppleP 8 / 16 / 32 / 64 / 128 / 255, and quiesced_at 7500 / 7500 /
+//  7000 / 7000 / 7000 / 7000. It moves the POUR (76.8 -> 52.0 degrees at step
+//  1000) and nothing else. Both bytes below are now fitted to the same
+//  secondary target, and the target is honest: the steepest visible pour that
+//  still reaches its fixed point in a bounded time.
+    {   7 /* rank */, GR_LADDER_GRANULAR, 0, 1, 0,
+         32 /* fitted:AC4-pour -- curve above. The POUR knob, not the angle
+               knob: 75.6 deg at step 1000 (8.3 s), slumping through 43 at
+               2000. 255 collapses the cone before anyone can see it stand;
+               8 and 16 delay the fixed point without looking different. */,
+         32 /* fitted:AC4 -- curve above, and the value the criterion actually
+               rests on. 16 takes 9500 steps (79 s) to a fixed point, which is
+               a long time to watch nothing; 128 is already settled by 2000
+               (17 s), so there is no avalanche; 255 flattens the cone into the
+               box walls and stops being a cone at all. 32 gives a visible
+               steep pour, a real slump, and a fixed point at 7000 (58 s),
+               which is the same settling time the old 45-degree pile had.
+               NOTE: this is a RATE. The 26.57-degree angle it settles ONTO is
+               structural (look = 2) and no value here can move it. */, 0,
+        214, 184, 112,  0 },                            /* presentation */
+
+//  ---- 3  WATER -- the reference liquid, and the reference for lateralP. ----
+//  DOUSING: quenches lava and puts fire out.
+//
+//  lateralP IS A FIT, NOT JUST A FAMILY REFERENCE, AND IT IS MONOTONE.
+//  --scene tank --size 256 --seed 7 (a 244-column basin with all 12393 water
+//  cells loaded into its left third), LEVEL spread, re-measured against the
+//  lateral RUN (look 256 / jump 64) that replaced the one-cell lateral rung:
+//
+//   lateralP  spread@1000  @2000  @3000   level=1 at   FIXED POINT at
+//      32         126        76     40       7000          8750
+//      64         110        50     12       4250          6000
+//     128          96        26      1       3000          4750
+//     192          89        17      1       2750          4500
+//     255          91        16      1       2500          4250
+//
+//  Strictly monotone on both columns, with no knee to trade against, so 255 is
+//  the fitted optimum for PRD criterion 5 and the knob has NO HEADROOM LEFT.
+//
+//  IT NOW QUIESCES, AND THAT IS THE HALF OF CRITERION 5 THAT USED TO FAIL.
+//  What this note used to say, and it was an accurate description of a real
+//  defect: the tank levelled at ~18000 steps (150 s) and then the material hash
+//  changed every single step forever, aperiodically, because 12393 cells do not
+//  divide evenly by 244 columns and the leftover top row is a PARTIAL MONOLAYER
+//  -- 193 cells with 51 gaps -- every one of whose cells has a void lateral
+//  neighbour and therefore moves, forever, for no change in the surface at all.
+//
+//     y=200  ~~~~~~~~~~~.~~~~.~~.~~~~~~~~~~..~~~~~~~~~~.~~.~~.~~~~~~   step 20000
+//     y=200  ~~~~~~~~~~.~~~~~~..~~~~~~~~~~.~~.~~~~~~~~~~..~~.~~~~~~~   step 20001
+//
+//  The old note ended "it needs the kernel to stop a lateral move that only
+//  exchanges a cell with a void at the same height (a no-op for the surface
+//  profile), which is a rule change, not a number." That is exactly the rule
+//  change that was made -- RULE 1 in ProposeCommit.metal -- and the numbers are
+//  above: level=1 at step 2500 (21 s, was 150 s), and a TRUE FIXED POINT on the
+//  BYTE hash as well as the material hash.
+//
+//  RE-MEASURED AT --verify-every 1, WHICH PINS BOTH EVENTS TO ONE STEP AND
+//  SHOWS THEY ARE THE SAME EVENT: the last step on which the material hash
+//  changes is STEP 2461, the last step on which the BYTE hash changes is STEP
+//  2461, and the first step at which LEVEL reports spread=1 with all 244
+//  columns wet is STEP 2461. The tank does not level and then settle; the last
+//  cell to move is the one that levels it, and after it nothing moves again,
+//  forever. (The QUIESCE detector reports 4250 for the same run because it
+//  wants 8 identical samples at --verify-every 250. 2461 is the fixed point,
+//  4250 is the confirmation.)
+//
+//  IN WATCH TIME THAT IS 20.5 SECONDS at the window's 120 sub-steps/s, and the
+//  fitting target this pass was given was "under about 10". IT IS NOT MET, AND
+//  NOT BY THIS BYTE: 255 is the top of the range and the sweep above is
+//  strictly monotone, so there is no value left to spend. The remaining lever
+//  is GR_HOP_JUMP in GranularCommon.h (levelling is O(n^2 / jump); the kernel's
+//  own trade table reads jump 2/8/32/64 -> level=1 at 22500/7000/3250/2500
+//  steps, so the curve is flattening and even jump 256 would not obviously buy
+//  a factor of two) -- or a smaller basin, since 244 columns from a standing
+//  start in the left third is the worst case in the repository, not the typical
+//  thing a player paints. PRD criterion 5 itself -- levels across a 256 tank
+//  AND quiesces -- is met outright; it is only the 10-second stretch target
+//  that is not, and it is 7x better than the 142 s the same scene used to need.
+    {   6 /* rank */, GR_LADDER_FLUID, 0, 1, 0,
+        255 /* ratio: always -- a liquid never refuses a diagonal */,
+        255 /* fitted:AC5 -- sweep above, monotone; also the lateralP family
+               reference at 1.00. No headroom: lower is strictly slower, on
+               BOTH numbers. */,
+        GR_TAG_DOUSING,
+         48, 108, 208,  0 },                            /* presentation */
+
+//  ---- 4  OIL -- lighter than water, so it floats. Flammable. ---------------
+//  AC6 IS A PURE RANK RESULT AND IT PASSES: --scene layers loads oil / water /
+//  sand deliberately inverted and reports ordered=1 by step 80, final at step
+//  140 (1.2 s), oil_meany 139 < water 184 < sand 229, frozen thereafter. That
+//  comes entirely from the density column. NO lateralP value changes it, because
+//  the layers box is full-width and sorts column by column with no lateral
+//  motion at all.
+//
+//  lateralP: THE TARGET IS "OIL VISIBLY LAGS WATER", AND IT IS NOT MET. Read
+//  the numbers before changing the byte, because the reason is structural and
+//  no value in this file fixes it.
+//
+//  Its ORDER is a real ordinal, from dynamic viscosity at working temperature:
+//  water 1 mPa.s < oil ~50 < lava ~1e5, so water > oil > lava as spreading rates
+//  and that is not a choice. Its MAGNITUDE used to have no instrument at all --
+//  the old note here said so and pinned it to the midpoint of the interval the
+//  rank leaves. THERE IS AN INSTRUMENT NOW, and it needed no new scene:
+//
+//     OIL AND WATER DIFFER IN EXACTLY TWO COLUMNS, density and lateralP, and
+//     `--scene tank` exercises neither density nor any reaction. So the tank
+//     run WITH WATER'S lateralP SET TO A CANDIDATE OIL VALUE is oil's levelling
+//     curve, in oil's own geometry, measured against water's on the same seed,
+//     same scene, same everything else. That is a proxy and it is named as one,
+//     but it is an exact one: nothing else in the scene reads either column.
+//
+//  --scene tank --size 256 --seed 7, GR_PER_STEP=1 --verify-every 100, LEVEL
+//  spread, and the step at which spread first reaches 1 (all 244 columns wet):
+//
+//     lateralP   spread@1000  @1500  @2000  @2500   level=1 at   lag vs water
+//        255         91         52     16      1       2500          --
+//        176         91         50     17      2       2600         +4%
+//        144         93         55     22      4       2900        +16%
+//        128         96         58     26      7       3000        +20%
+//        112         98         61     29      9       3200        +28%
+//         96        101         65     33     13       3400        +36%
+//
+//  Monotone, and USELESS. The whole interval the rank leaves open (above lava,
+//  below water) spans 2500 to 4250 steps -- 21 s to 35 s of watch time to level
+//  a 244-column basin, and the useful part of it, above 96, is 21 s to 28 s.
+//  Nobody will see 7 seconds of difference in a fluid that takes 20 to arrive. The knob saturates because of the KERNEL, not because of the table:
+//  a lateral move is a HOP of up to GR_HOP_JUMP = 64 cells, so lateralP gates
+//  how OFTEN a front hops and never how FAR, and above ~96 the surface, not the
+//  probability, is the rate limit.
+//
+//  WHAT WAS TRIED AND REJECTED, both measured:
+//    * toppleP. Swept 255/128/64/32/16 on the tank at lateralP 255: level=1 at
+//      step 2500 at EVERY value. The diagonal rung is not a viscosity knob for
+//      anybody -- the same thing LAVA's row found.
+//    * dropping GR_RUNG_HOP (the GR_LADDER_LIQUID shape: look 2, jump 2). This
+//      is a dramatic lag and it is the WRONG BEHAVIOUR: the tank freezes at
+//      spread 110 forever, i.e. oil would settle at sand's 26.5-degree repose
+//      and NEVER level. It also inverts the viscosity rank on screen, because
+//      lava keeps the hop and would then level while oil never does.
+//
+//  So 128 -- half of water's 255, which is a real family ratio and not a
+//  midpoint, and the middle rung of the liquid ladder water 1.00 / oil 0.50 /
+//  lava 0.25 (see the LAVA row: its 64 reads 4250 steps on this same curve).
+//  It buys a 20% lag and that lag is still not visible. THE REMAINING LEVER IS A LADDER COLUMN, NOT A
+//  PROBABILITY: a per-material JUMP (oil hops 4 cells where water hops 64)
+//  would separate them by the factor the viscosity rank actually claims. That
+//  lives in GranularCommon.h beside GR_HOP_JUMP, and it is the same shape of
+//  fix as the LOOK column that gave sand its repose angle.
+//
+//  Effect on the scenes oil actually appears in, re-swept under the new lateral
+//  rule (0/128/176/255, --scene oilfire --seed 7): oil residue at step 3000 is
+//  357/347/391/465 and fire peak 1081/1156/1086/1259 -- non-monotone, ~1% of a
+//  32534-cell pool, i.e. hash decorrelation, not dispersion. `layers` is
+//  insensitive by construction (above). The byte is visible in the window and
+//  nowhere else.
+    {   5 /* rank */, GR_LADDER_FLUID, 0, 1, 0,
+        255 /* ratio: always */,
+        128 /* ratio: 0.50 of water, rank-bounded by lava(64) < oil < water(255)
+               -- the largest lag the rank allows, and measured: 3000 steps to
+               level the tank against water's 2500 (curve above). NOT ENOUGH TO
+               SEE. The target "oil visibly lags" is NOT MET by any value of
+               this byte and the lever is a per-material JUMP. */,
+        GR_TAG_FLAMMABLE,
+         74,  54,  30,  0 },                            /* presentation */
+
+//  ---- 5  LAVA -- denser than water, and by far the most viscous. -----------
+//  BOTH OF THESE WERE `TODO` AND BOTH ARE NOW SETTLED, IN OPPOSITE DIRECTIONS.
+//  Swept as a 4x4 grid, --scene lavawater --size 256 --seed 7 --steps 12000,
+//  reading the LAVA count (starts at 1653) and the steam peak:
+//
+//     toppleP\lateralP    0      24      96     255      <- terminal lava count
+//            0          1551    1112     906     851
+//           32          1469    1112     850     707
+//          128          1413    1074     837     732
+//          255          1431    1166     813     825
+//
+//  lateralP moves the outcome by a factor of two; toppleP moves it by <=10% and
+//  not even monotonically. THE DIAGONAL RUNG IS NOT LAVA'S VISCOSITY KNOB, the
+//  lateral one is -- which makes sense: what makes lava creep instead of sheet
+//  is that it does not LEVEL, and levelling is the lateral rung.
+//
+//  toppleP is therefore PINNED to the liquid family's structural value, 255,
+//  exactly like water and oil, and stops being a knob at all. Expressing
+//  "viscous" through two bytes when only one of them has a measurement behind it
+//  is precisely the guess PRINCIPLES 12 forbids. One knob per material for
+//  viscosity, and it is the one that can be fitted.
+//
+//  lateralP WAS fitted against AC7, TO 96, ON THE TABLE BELOW -- AND THAT TABLE
+//  IS STALE. Keep it, because it is the evidence for what changed:
+//
+//     lateralP   lava@1s  @3s   @5s   @10s  @25s  @50s  @100s   steam pk
+//        16       1576    1426  1374  1331  1273  1222  1188      121
+//        32       1572    1421  1359  1273  1171  1121  1104      141
+//        48       1569    1417  1326  1226  1074  1016  1009      140
+//        64       1573    1409  1320  1163  1001   921   903      132
+//        96       1575    1387  1251  1069   855   813   813      135
+//       128       1574    1380  1244  1054   910   891   888      131
+//
+//  Every one of those runs predates RULE 1 in ProposeCommit.metal (a lateral
+//  move is now refused unless it is DOWNHILL or LOADED). RE-MEASURED against
+//  the current kernel, same scene, same seed, same 12000 steps, with the steam
+//  peak taken at --verify-every 5 so it is a real peak and not a coarse sample:
+//
+//     lateralP   lava@1s  @5s   @10s  @25s  @50s  @100s   steam pk   stopped by
+//         8       1471     667   495   481   481    481      ~9(*)      10 s
+//        16       1440     556   499   499   499      499      78(*)    10 s
+//        32       1422     475   449   449   449    449       441       10 s
+//        64       1407     533   514   514   514    514       429        8 s
+//        96       1376     513   482   479   479    479       470       16 s
+//       128       1387     483   459   459   459    459       438       10 s
+//       192       1405     520   473   473   473    473        --       10 s
+//     (*) coarse sample; the fine peaks are all 429-470.
+//
+//  THE FACTOR OF TWO IS GONE. Terminal lava is 449-514 at EVERY value -- a
+//  non-monotone +-7% band -- the steam peak is 429-470 at every value, water
+//  returns to exactly 18200 at every value, and the reaction has STOPPED by
+//  25 s at every value. RULE 1 is why: what used to make a low-lateralP lava
+//  keep creeping for 100 s was precisely the unproductive same-height lateral
+//  that is now an illegal move. The knob that distinguished the rows is the
+//  knob the kernel deleted.
+//
+//  So AC7 no longer selects a value, and this stops claiming to be a fit.
+//  What it still is, is the SLOWEST member of a spreading-rate rank that is
+//  real (dynamic viscosity: water 1 mPa.s < oil ~50 < lava ~1e5). With no
+//  instrument to fit against, PRINCIPLES 12 says express it as a RATIO with one
+//  family member pinned to 1, so the liquid family is now a clean ladder:
+//
+//        water 255 = 1.00      oil 128 = 0.50      lava 64 = 0.25
+//
+//  and each halving is worth ~1.4x on the one instrument that CAN see the
+//  column -- the tank levelling proxy at the OIL row reads 2500 / 3000 / 4250
+//  steps for 255 / 128 / 64. The rank is preserved, the magnitudes are now
+//  derived rather than fitted, and AC7 is unaffected: 1653 -> 514 lava, +1139
+//  stone, steam peaking at 429 and every cell of it back to water, done in 8 s.
+//  IF AC7 EVER NEEDS SHAPING AGAIN, THE KNOB IS THE QUENCH PROBABILITY ON THE
+//  REACTION ROW, NOT THIS BYTE.
+    {   8 /* rank */, GR_LADDER_FLUID, 0, 1, 0,
+        255 /* ratio: always -- the liquid family value, same as water and oil.
+               Was 128; swept 0/32/128/255 and the effect is <=10% and
+               non-monotone, so it was an unfittable knob and is now pinned. */,
+         64 /* ratio: 0.25 of water, the slow end of the liquid family. Was 96
+               and annotated fitted:AC7; the re-measurement above shows AC7 can
+               no longer see this byte at all, so the fit was retired rather
+               than left looking like one. Keeps lava < oil < water. */,
+        0,
+        226,  88,  26,  0 },                            /* presentation */
+
+//  ---- 6  FIRE -- ANCHORED, AND BUDGETED. READ THIS BEFORE CHANGING IT. ----
+//
+//  WHAT THE PRD ASKED FOR: a gas with a fuel budget that dies out.
+//  Two of those three are now available and one is not.
+//
+//  THE BUDGET IS REAL. The decay row at the bottom of the reaction table gives
+//  fire a 24-step regB lifetime, after which it becomes SMOKE with no partner
+//  required. That is what makes "dies out" unconditional -- including for a
+//  single flame painted into open air with nothing to touch, which under a
+//  contact-only rule burned forever.
+//
+//  THE GAS LADDER IS STILL NOT AVAILABLE, and this is not a matter of taste.
+//  Fire's V rung would be straight up; the cell above an open flame is void; a
+//  move into void is unconditionally legal and is never probability-gated. So a
+//  gas-laddered fire rises exactly one cell every step it is alive, which means
+//  every flame walks 24 cells straight up and out of the fuel that lit it. It
+//  would also never react on its own account: fire is the LEAST dense material,
+//  so it swaps upward through oil and water rather than being blocked by them,
+//  and a mover that can always move never reaches the reaction scan at all.
+//  Ignition would fall entirely on the (FLAMMABLE, FIRE) row, i.e. on the fuel
+//  noticing the fire, which only works for fuel that is itself stuck.
+//
+//  So: no V rung, and the two remaining gates set LOW rather than to zero.
+//  24/255 = 0.09 per gate leaves fire stuck ~82% of steps -- so it still finds
+//  its neighbours nearly every step -- while drifting two or three cells over
+//  its whole life. That is flicker, not flight, and it is the entire budget of
+//  motion fire gets.
+//
+//  THE SWEEP, because the previous version of this note asserted a failure
+//  threshold that turns out to be in the wrong place. --scene oilfire --seed 7,
+//  32534 oil cells, both gates moved together:
+//
+//     fireP    oil left @300 (2.5 s)   @800 (6.7 s)   fire peak   fire out
+//        0            937                  569           1106     step 350
+//        8            530                  374           1176     step 325
+//       24            357                  185           1248     step 325
+//       64            511                  119           1480     step 350
+//      128            727                  183           1653     step 350
+//      255           4075                 2565           2063     step 375
+//
+//  The stated failure direction is REAL but the old "much above ~64" was too
+//  strong: 64 and 128 burn out fine. 255 is where it breaks, and it breaks
+//  exactly as predicted -- 2565 cells of oil left unburnt because the flame
+//  front walks off its fuel, and a fire peak inflated to 2063 by flames that are
+//  spreading through void instead of igniting anything. 0 is the other end:
+//  a static flame cannot reach round an obstacle and leaves 569 behind.
+//  24 minimises unburnt oil AT THE PEAK OF THE BURN (357 at 2.5 s, the moment a
+//  player is actually looking), which is the target, and it sits in the middle
+//  of a flat, forgiving basin. Keep the two gates equal: they are one knob.
+//
+//  displaceable = 0 is load-bearing, not cosmetic. If fire could be swapped
+//  through, falling water would sink past it instead of being blocked by it,
+//  and (WATER, FIRE) -- the extinguish row -- would never match.
+//
+//  What it costs: fire is an obstacle. A column of falling sand will rest on a
+//  flame for the flame's 24 steps. That is cheap, brief, and reads fine.
+//
+//  The density rank is honest and completely unread (displaceable = 0 makes
+//  pc_can_enter reject before it ever compares densities).
+    {   1 /* rank -- unread, see the density note above */,
+        GR_LADDER_ANCHORED, 1, 0, 0,
+         24 /* fitted:AC8 -- sweep above. Flicker, not flight. 0 leaves 569
+               cells unburnt, 255 leaves 2565; 24 leaves 357. */,
+         24 /* fitted:AC8 -- same knob, same sweep; keep the two equal */,
+        0,
+        255, 214,  92,  0 },                            /* presentation */
+
+//  ---- 7  SMOKE -- fire's product, and the visible proof fire ran. ---------
+//  A real gas, and now genuinely one: it rises, it disperses, and it fades on a
+//  regB budget (decay row, 160 steps) rather than only where it happens to pile
+//  up. It is the LONGEST-lived thing in the table on purpose -- smoke is the
+//  evidence, and evidence that vanishes with the flame proves nothing.
+//  The dispersion RANK is ordinal, from kinematic viscosity: air ~15 mm^2/s vs
+//  water ~1 mm^2/s, so a gas spreads more readily than any liquid, which is why
+//  both gas knobs sit at the top of the range.
+//
+//  THE SMOKE-DISPERSES-MORE-THAN-STEAM DISTINCTION HAS BEEN DELETED. It used to
+//  be 224 here against 192 on steam, annotated `fitted:AC8 -- plume spread`, and
+//  it was never fitted to anything because nothing measures a plume. Swept
+//  0 / 128 / 224 / 255 on --scene oilfire --seed 7:
+//
+//     smokeP     oil@300     smoke peak    smoke gone
+//        0         336         24576        step 500
+//      128         362         24561        step 500
+//      224         357         24566        step 500
+//      255         359         24565        step 500
+//
+//  Nothing moves -- not even at 0, where smoke may only rise straight up. The
+//  spread in oil@300 is the hash decorrelating, not dispersion. So per
+//  PRINCIPLES 12 the knob is pinned to the structural end of its family and
+//  stops pretending to be a fit. Smoke and steam are still completely distinct
+//  on the two columns that ARE grounded: colour, and lifetime (160 vs 96).
+//  If a plume ever needs shaping, the instrument has to come first: a measured
+//  plume WIDTH at a fixed height above a fixed source.
+    {   2 /* rank */, GR_LADDER_FLUID,  1, 1, 0,
+        255 /* ratio: always -- a gas never refuses an opening. Was 224; see
+               the sweep above, no instrument responds to this byte. */,
+        255 /* ratio: always -- same */,
+        0,
+        168, 164, 170,  0 },                            /* presentation */
+
+//  ---- 8  STEAM -- lava+water's product, and water's way home. -------------
+//  Condensation is a regB budget (decay row, 96 steps), NOT a contact rule, so
+//  a single wisp of steam finds its way back to water exactly like a thick
+//  cloud does. That is what closes the water -> steam -> water loop of PRD
+//  criterion 7 no matter what the geometry is.
+//  Dispersion pinned to the gas family value for the same reason as smoke, and
+//  on the same evidence -- see the SMOKE row. What used to be here was 192
+//  against smoke's 224, justified as "lower than smoke so plumes stay dense";
+//  no instrument in the repository can see the difference, so it was a guess.
+    {   3 /* rank */, GR_LADDER_FLUID,  1, 1, 0,
+        255 /* ratio: always -- a gas never refuses an opening. Was 192. */,
+        255 /* ratio: always -- same */,
+        0,
+        206, 224, 236,  0 },                            /* presentation */
+
+//  ---- 9  PLANT -- static, flammable, and it grows. ------------------------
+//  Not displaceable, so it is a wall that water cannot wash through -- which is
+//  exactly what makes the (WATER, PLANT) growth row fire: the water beside a
+//  plant face is blocked, and a blocked move is a reaction.
+//  Growth is the COPY verb of PRINCIPLES 7 expressed in the reaction table: the
+//  WATER cell is the one that is rewritten, so the plant advances into the
+//  water one cell at a time and the water is consumed doing it.
+    {   4 /* rank -- unread, displaceable = 0 */,
+        GR_LADDER_STATIC, 0, 0, 0,
+          0 /* ratio: never */,   0 /* ratio: never */,
+        GR_TAG_FLAMMABLE,
+         68, 158,  66,  0 },                            /* presentation */
+
+//  ---- 10..15  UNUSED. Inert, non-void, non-displaceable, untagged, and
+//  ---- magenta so a corrupt material byte is instantly visible on screen.
+//  ---- gr_mat() masks a corrupt byte into this range; it must land here.
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 0 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 0 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 0 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 0 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 0 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 0 },
+};
+
+// ---------------------------------------------------------------------------
+//  THE REACTION TABLE.  FIRST MATCH WINS, IN TABLE ORDER.
+//
+//  Column order is fixed by GRReaction in the frozen contract header:
+//     mover, blocker, p, newMover, newBlocker, _pad
+//
+//  TWO KINDS OF ROW LIVE HERE, and the blocker column says which:
+//
+//    CONTACT ROWS  keyed on the ordered pair (mover, blocker). Fire when the
+//                  mover could not move AND the blocker is one of its eight
+//                  neighbours (PRINCIPLES 5). Nine of them, below.
+//
+//    DECAY ROWS    blocker == GR_DECAY. Not a contact at all: a regB budget.
+//                  `_pad[0]` is the LIFETIME in steps, `p` the chance the row
+//                  fires on each step past it, `newMover` the product.
+//                  Three of them, at the bottom. See GranularCommon.h.
+//
+//  Decay rows are skipped by every contact scan, so the nine contact rows are
+//  all the per-neighbour work in the world.
+//
+//  Rows are authored over TAG CLASSES wherever the class has more than one
+//  member (PRINCIPLES 8): GR_TAG_FLAMMABLE covers OIL and PLANT with one row
+//  each way, so adding an 11th flammable material costs zero rows.
+//
+//  SPECIFIC ROWS SIT ABOVE TAG ROWS. As it stands NO row is shadowed by any
+//  other -- every (mover, blocker) pair in the game matches at most one row,
+//  and that was checked pair by pair. The rule still governs any row added
+//  later: a specific pair that a tag row would also match MUST go above it.
+//
+//  CONTACT ROWS COME IN PAIRS, ONE PER DIRECTION, and that is not redundancy.
+//  The key is the ORDERED pair, and which partner is the mover is decided by
+//  geometry, not by the designer: whichever one is STUCK this step is the one
+//  that reaches the scan, and the other one may be flowing freely past it. A
+//  falling lava blob is not stuck and cannot be the mover; the oil it is
+//  falling through, boxed in by its own body, is. Deleting either half of a
+//  pair silently removes a direction of the interaction, and it shows up as an
+//  intermittent bug rather than as a missing row.
+//
+//  EVERY `p` AND EVERY LIFETIME BELOW IS `fitted:<AC>`. They are per-SUB-STEP
+//  probabilities out of 255, and the sim runs many sub-steps per frame, so the
+//  useful mental model is the expected delay for a cell in continuous contact:
+//      delay in steps ~= 256 / p        (p=255 -> 1 step, p=1 -> 256 steps)
+//  Every number below was chosen by picking that delay, not by feel, and the
+//  delay it was chosen for is written next to it.
+//
+//  THE ONE RELATION THE TUNER MUST NOT INVERT:
+//      ignite delay (~4 steps)  <  fire lifetime (24 steps)
+//  A flame must get several chances to pass the fire on before its budget
+//  expires, or a burn front dies faster than it spreads and criterion 8 fails
+//  in a way that looks like "fire does nothing".
+// ---------------------------------------------------------------------------
+
+#define GR_REACTION_COUNT 12
+
+GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
+
+    // =====================================================================
+    //  CONTACT ROWS
+    // =====================================================================
+
+    // ---- QUENCH (PRD criterion 7). Both directions. ----------------------
+    // Lava is denser-ranked than water, so lava dropped into a pool SINKS
+    // through it and is quenched from above and from the side once it
+    // grounds -- which also means a big blob crusts over and preserves its
+    // core, exactly like pillow lava.
+    //
+    // THIS ROW USED TO BE 192, JUSTIFIED AS "contact should look
+    // instantaneous". THE MEASUREMENT SAYS THAT WAS BACKWARDS. Swept against
+    // --scene lavawater --seed 7 with lava's fitted mobility (topple 255,
+    // lateral 96); lava starts at 1653, times in wall-clock at 120 steps/s:
+    //
+    //    p     @1s    @3s    @5s   @10s   @25s   @50s   @100s   steam peak
+    //    16   1215    693    559    497    489    489     489      556
+    //    32   1355    854    712    677    677    677     677      347
+    //    64   1492   1060    841    663    657    657     657      242
+    //    96   1514   1223   1073    859    653    617     615      173
+    //   128   1531   1267   1131    946    753    731     731      150
+    //   192   1575   1387   1251   1069    855    813     813      135
+    //
+    // A HIGH p CONVERTS LESS LAVA AND MAKES LESS STEAM, which is the opposite
+    // of what "instantaneous" suggests. The mechanism is that the row is what
+    // BUILDS the crust: fire it on first contact and every interface cell
+    // turns to stone at once, sealing the blob before it can deform into
+    // fresh water. Fire it slowly and the interface stays live, the blob
+    // keeps working its way in, and the reaction runs for seconds with a
+    // steam plume you can actually see.
+    //
+    // AC7 asks for a rate that "reads as a reaction rather than an instant
+    // swap or a slow fizzle". 64 is the value that satisfies all three:
+    //   * not an instant swap -- 10% of the blob converted after one second;
+    //   * reads as a reaction -- 49% converted by 5 s, steam peaking at 242
+    //     cells (15% of the blob, 1.8x what 192 produced: a plume, not a wisp);
+    //   * not a fizzle -- 657 at 25 s, 657 at 50 s, 657 at 100 s. Stopped
+    //     dead, 40% of the lava surviving as a crusted persistent hazard.
+    // 256/64 = ~4 sub-steps = 33 ms of contact before it fires. That is a
+    // hiss, and it is deliberately NOT instantaneous.
+    { GR_TAG_MATCH(GR_TAG_DOUSING), GR_LAVA,
+      64 /* fitted:AC7 -- curve above; ~4 steps = 33 ms */, GR_STEAM, GR_STONE, { 0, 0, 0 } },
+    { GR_LAVA,  GR_TAG_MATCH(GR_TAG_DOUSING),
+      64 /* fitted:AC7 -- curve above; ~4 steps = 33 ms */, GR_STONE, GR_STEAM, { 0, 0, 0 } },
+
+    // ---- WATER PUTS FIRE OUT (PRD criterion 8). Both directions. ---------
+    // "Water wins the race against a spreading flame front" is a DESIGN
+    // STATEMENT, not a rate, and 255 states it exactly: a flame with water in
+    // any of its eight neighbours is out on the next step it fails to move.
+    // It used to be 224 -- annotated `fitted:AC8 -- ~1.1 steps`, which was not
+    // fitted to anything. Swept 16 / 224 / 255 on --scene garden --seed 7:
+    // 16 lets the fire eat three times as much of the plant bed before the
+    // water reaches it (plant 19 vs 64 at step 250), which confirms the row
+    // matters; 224 and 255 are indistinguishable (64 vs 62, steam peak 84 vs
+    // 82). So the top of the range is free, and taking it turns an unfitted
+    // magnitude into a structural claim with no measured cost.
+    // Fire leaves as STEAM rather than SMOKE: a quenched flame hisses, and it
+    // costs the world no water, because the steam decays back to water below.
+    { GR_FIRE,  GR_TAG_MATCH(GR_TAG_DOUSING),
+      255 /* ratio: always -- water wins by construction, not by a rate */,
+      GR_STEAM, GR_KEEP,  { 0, 0, 0 } },
+    { GR_TAG_MATCH(GR_TAG_DOUSING), GR_FIRE,
+      255 /* ratio: always -- same row, other direction */,
+      GR_KEEP,  GR_STEAM, { 0, 0, 0 } },
+
+    // ---- PLANT GROWS INTO WATER (PRD criterion 9). ------------------------
+    // The COPY verb, and the only row in the file that MAKES a solid.
+    // Deliberately keyed with WATER as the mover, not PLANT: the mover has to
+    // be stuck to reach the scan, so only STILL water becomes plant. A plant
+    // on a riverbank grows; a plant in the current does not. That is a
+    // feature, it is legible on screen, and it is also what stops the growth
+    // rate scaling with the length of the plant's whole perimeter.
+    // p = 1 IS THE FLOOR OF THE KNOB (1/256 per sub-step). Re-measured this
+    // pass, --scene garden --size 256 --seed 7, plant count against wall-clock
+    // at 120 steps/s (the bed is burnt down to 64 cells by the ignition source
+    // in the first 2 s, so this is regrowth from almost nothing):
+    //
+    //    4 s  192      21 s  2057      50 s  2810      83 s  3007
+    //    8 s  713      25 s  2473      67 s  2926     100 s  3072
+    //   17 s 1591                                  (water 3010 -> 15)
+    //
+    // Visible growth inside 4 s, an order of magnitude in 20 s, and it stops
+    // when the water runs out. That is AC9's "watchable" on both sides, and it
+    // is the whole reservoir eventually -- water beside a plant is water you
+    // have spent. This is FITTED but with NO HEADROOM DOWNWARD: the value is
+    // already the smallest non-zero byte, growth is p-limited rather than
+    // geometry-limited (~0.25-1.0 conversions per step against a 100-200 cell
+    // interface, which is what p=1/256 predicts), and anyone who wants it
+    // slower has run out of probability. Slower needs growth to become a regB
+    // budget of its own -- engine work. See the handoff.
+    { GR_WATER, GR_PLANT,
+      1 /* fitted:AC9 -- curve above; THE MINIMUM NON-ZERO VALUE, no headroom */,
+      GR_PLANT, GR_KEEP,  { 0, 0, 0 } },
+
+    // ---- FIRE SPREADS THROUGH FLAMMABLES (PRD criteria 8, 9). ------------
+    // The mover is spent and the blocker catches: the front advances one cell
+    // and leaves smoke behind it. This single pair of rows burns OIL and
+    // PLANT and would burn an 11th flammable for free.
+    // ~4 steps, six times shorter than the flame's 24-step budget, so a flame
+    // gets several attempts before it burns out. Do not invert that ratio.
+    //
+    // THIS IS THE IGNITION FAMILY REFERENCE = 1.00, and what it actually buys,
+    // measured rather than asserted: --scene oilfire --seed 7, a 32534-cell oil
+    // body ignited from 16 cells at its centre, sampled every 25 steps and read
+    // in wall-clock at 120 steps/s:
+    //
+    //     0.2 s  fire   99  smoke    304        2.1 s  fire 1061  smoke 24543
+    //     0.6 s  fire  460  smoke   2696        2.5 s  fire  252  smoke 22906
+    //     1.0 s  fire  726  smoke   7372        2.9 s  fire    0  smoke 15201
+    //     1.9 s  fire 1248  smoke  22183 (pk)   4.4 s  fire    0  smoke     0
+    //
+    // A clean rise-peak-fall: the front crosses ~90 cells in ~280 steps, i.e.
+    // 0.32 cells/step = 39 CELLS PER SECOND ON SCREEN, the fire peak is 3.8% of
+    // the body (a thin front, not a sheet of flame), and it is out at 2.9 s with
+    // the smoke clearing by 4.4 s. Spreads, smokes, dies -- criterion 8, with
+    // burnout=1 reported by the harness. 39 cells/s is the number to quote: it
+    // means a painted oil lake 2048 cells wide takes ~26 s to burn across, which
+    // is watchable at any zoom.
+    { GR_FIRE,  GR_TAG_MATCH(GR_TAG_FLAMMABLE),
+      64 /* fitted:AC8 -- ~4 steps (33 ms); front speed 39 cells/s, measured */,
+      GR_SMOKE, GR_FIRE,  { 0, 0, 0 } },
+    { GR_TAG_MATCH(GR_TAG_FLAMMABLE), GR_FIRE,
+      64 /* fitted:AC8 -- same row, other direction; the ignition reference */,
+      GR_FIRE,  GR_SMOKE, { 0, 0, 0 } },
+
+    // ---- LAVA IGNITES FLAMMABLES (PRD criterion 9). ----------------------
+    // Lava is NOT consumed: it is the persistent hazard in the world, and a
+    // lava blob that burned itself out on the first plant it met would be a
+    // worse toy.
+    //
+    // NO SCENE IN THE REPOSITORY EVER BRINGS LAVA INTO CONTACT WITH A
+    // FLAMMABLE. `mixed` is the only scene holding lava, oil and plant at once
+    // and its pockets never touch: swept 8 / 96 / 255 and all three runs are
+    // BIT-IDENTICAL over 3000 steps (oil -147, lava -153, plant 0, fire out,
+    // smoke peak 227 -- the same numbers three times). So this p cannot be
+    // fitted today, and the previous `fitted:AC9 -- ~2.7 steps` was not a fit.
+    // Rather than leave a magnitude nobody can defend, it is tied to the
+    // ignition family reference above at 1.00: LAVA LIGHTS THINGS AT THE SAME
+    // RATE FIRE DOES. That is a ratio, it is one fewer number in the world, and
+    // it is falsifiable the moment a scene exists to falsify it.
+    // THE MISSING SCENE, for whoever owns Scene.swift: a lava blob resting on a
+    // plant bed inside the standard box, reporting the plant and fire count
+    // trajectories. It is the only PRD edge with no instrument at all.
+    { GR_LAVA,  GR_TAG_MATCH(GR_TAG_FLAMMABLE),
+      64 /* ratio: 1.00 of the ignition reference. UNEXERCISED BY EVERY SCENE. */,
+      GR_KEEP,  GR_FIRE,  { 0, 0, 0 } },
+    { GR_TAG_MATCH(GR_TAG_FLAMMABLE), GR_LAVA,
+      64 /* ratio: 1.00 of the ignition reference. UNEXERCISED BY EVERY SCENE. */,
+      GR_FIRE,  GR_KEEP,  { 0, 0, 0 } },
+
+    // =====================================================================
+    //  DECAY ROWS -- blocker == GR_DECAY, _pad[0] == lifetime in steps.
+    //  These are the three transitions that must happen with NO PARTNER.
+    //  Before the budget channel existed they had to be faked as self-contact
+    //  rows ({FIRE,FIRE}, {STEAM,STEAM}, {SMOKE,SMOKE}), which only fired for
+    //  a cell that was packed against its own kind -- so a single flame in
+    //  open air burned forever and a thin wisp of steam never came home.
+    //  Three rows deleted, three defects with them.
+    // =====================================================================
+
+    // ---- FIRE DIES OUT (PRD criterion 8). --------------------------------
+    // THE FLAME LIFETIME, and the reason a burn terminates instead of leaving
+    // a permanent glowing scar. p = 255 makes it a crisp fixed 24 steps
+    // rather than a geometric tail, because "fire lasts a moment and then it
+    // is smoke" is a rule a player can actually read off the screen, and a
+    // long random tail is not.
+    // 24 steps is six ignite-attempts (see the ratio warning above) and, at
+    // fire's mobility, a drift of only two or three cells -- so a flame stays
+    // where the fuel is instead of walking off it.
+    { GR_FIRE,  GR_DECAY,
+      255 /* ratio: crisp, not a tail -- and the reference the other two decay
+             rows were pulled up to match */, GR_SMOKE, GR_KEEP,
+      { 24 /* fitted:AC8 -- lifetime, 24 steps = 0.2 s. Six ignite attempts at
+             the family's ~4-step delay; measured burnout at 2.9 s in
+             --scene oilfire with no unburnt island left. */, 0, 0 } },
+
+    // ---- STEAM RETURNS TO WATER (PRD criterion 7). -----------------------
+    // The other half of the quench cycle: water -> steam -> water, closed.
+    // 96 steps = 0.8 s at 120 steps/s, deliberately LONG next to fire's 24: the
+    // steam has to be a visible plume that rises a good distance before it rains
+    // back, or the "returns to water" half of criterion 7 happens inside the
+    // splash and nobody sees it. A gas with the V rung rises one cell per step
+    // unconditionally, so 96 steps is ~96 cells of travel -- a plume, on any
+    // screen. Confirmed alive: --scene lavawater holds a standing steam
+    // population that peaks at 242 cells and then decays, never reaching zero
+    // while lava and water are still in contact.
+    //
+    // p = 255 AND NOT THE OLD 192. The 192 was annotated "soft edge" and it
+    // could not have produced one: a decay row fires with probability p/255 per
+    // step once regB reaches the lifetime, so the geometric tail it adds has
+    // mean 255/p steps -- 1.3 steps at p=192, against a 96-step lifetime. That
+    // is 1.4%, i.e. nothing, and the comment describing it was false. The cloud
+    // already thins from its edges for a real reason: its cells were CREATED at
+    // different times, so they expire at different times. A tail that actually
+    // softened anything would need p ~ 32 (mean tail 8 steps) and nothing has
+    // asked for one. Crisp, and honest about it.
+    { GR_STEAM, GR_DECAY,
+      255 /* ratio: crisp. p<255 buys a mean 255/p tail; at the old 192 that
+             was 1.3 steps out of 96 and did nothing. */, GR_WATER, GR_KEEP,
+      { 96 /* fitted:AC7 -- lifetime, 96 steps = 0.8 s = ~96 cells of rise */, 0, 0 } },
+
+    // ---- SMOKE FADES. ----------------------------------------------------
+    // THE ONLY ROW IN THIS FILE THAT DESTROYS MATTER. An AUTHORED write
+    // (PRINCIPLES 7), and deliberate: without it a sealed box fills with
+    // permanent smoke and every burn leaves a monument. Interior cell COUNTS
+    // still balance -- EMPTY is a counted material, so --verify's total_delta
+    // stays 0 -- but the smoke count falls, which is the point.
+    // Longest lifetime in the table: smoke is the EVIDENCE that fire ran
+    // (PRD, material 7), so it has to outlive the fire by a lot. 160 steps is
+    // ~7 flame lifetimes = 1.3 s, and the measurement backs it: in --scene
+    // oilfire the fire is out at 2.9 s and the smoke is still 15201 cells at
+    // that instant, only clearing at 4.4 s. The evidence outlives the event by
+    // 1.5x, which is the point of the row.
+    // p = 255 for the same reason as steam: the "soft edge" the old 192
+    // claimed was a mean tail of 1.3 steps out of 160 (0.8%), i.e. nothing.
+    // NOTE FOR THE INTEGRATOR: the resulting EMPTY cell keeps the old regA and
+    // flags bytes rather than being canonical all-zero. Nothing reads either
+    // (Render.metal skips the regA jitter for void), but "empty implies zero
+    // bytes" is no longer true outside a freshly generated scene.
+    { GR_SMOKE, GR_DECAY,
+      255 /* ratio: crisp. Was 192; see the STEAM row for why that bought
+             nothing. */, GR_EMPTY, GR_KEEP,
+      { 160 /* fitted:AC8 -- lifetime, 160 steps = 1.3 s; measured to outlive
+               the flame by 1.5x in --scene oilfire */, 0, 0 } },
+};
+
+#endif // GRANULAR_MATERIALS_H

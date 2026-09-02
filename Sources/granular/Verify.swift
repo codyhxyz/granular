@@ -5,28 +5,43 @@ import GranularShaderTypes
 ///
 /// Unified memory means this needs no readback, no `didModifyRange`, no blit
 /// and no staging allocation -- after `waitUntilCompleted` the pointer is
-/// simply valid. At 4096^2 that is a 16.8 MB scan, which is why it is cheap
-/// enough to leave enabled every N steps during a bench run.
+/// simply valid.
 struct VerifyStats {
-    /// Indexed by material id: EMPTY, WATER, SAND, WALL.
-    var counts: [UInt64] = [0, 0, 0, 0]
-    /// Hash over material bits only -- the mass-conservation fingerprint.
+    /// Indexed by material id, 0 ..< GR_MAT_MAX. Ids at or above GR_MAT_COUNT
+    /// are unused rows and MUST stay at zero; a nonzero one is a corrupt
+    /// material byte, which the mask in gr_mat() turns into a silent bug
+    /// unless somebody counts them.
+    var counts: [UInt64] = Array(repeating: 0, count: Int(GR_MAT_MAX))
+    /// Hash over material ids only -- the mass-conservation fingerprint.
     var matHash: UInt64 = 0
-    /// Hash over whole bytes -- also catches TINT corruption, which is a
-    /// stricter test: TINT rides along with whatever moves a cell, so a scheme
-    /// that duplicates matter usually duplicates a tint too.
+    /// Hash over whole 32-bit cells -- also catches regA/regB/flags
+    /// corruption, which is a stricter test: regA rides along with whatever
+    /// moves a cell, so a scheme that duplicates matter usually duplicates a
+    /// grain colour too.
     var byteHash: UInt64 = 0
-    /// False if anything has written into the WALL border.
+    /// False if anything has written into the STONE border.
     var haloIntact: Bool = true
 
     var total: UInt64 { counts.reduce(0, &+) }
 
+    /// Cells whose material id is outside the declared catalogue.
+    var strayCount: UInt64 {
+        (Int(GR_MAT_COUNT)..<Int(GR_MAT_MAX)).reduce(UInt64(0)) { $0 &+ counts[$1] }
+    }
+
     /// Fixed field order, no timestamps, no floats -- built to be diffed
     /// line-for-line between steps and between runs.
     func line(step: UInt64) -> String {
-        String(format: "VERIFY step=%llu empty=%llu water=%llu sand=%llu wall=%llu total=%llu mathash=0x%016llx bytehash=0x%016llx halo=%@",
-               step, counts[0], counts[1], counts[2], counts[3], total,
-               matHash, byteHash, haloIntact ? "ok" : "BROKEN")
+        var parts = ["VERIFY", "step=\(step)"]
+        for id in 0..<Int(GR_MAT_COUNT) {
+            parts.append("\(Cell.name(id))=\(counts[id])")
+        }
+        parts.append("stray=\(strayCount)")
+        parts.append("total=\(total)")
+        parts.append(String(format: "mathash=0x%016llx", matHash))
+        parts.append(String(format: "bytehash=0x%016llx", byteHash))
+        parts.append("halo=\(haloIntact ? "ok" : "BROKEN")")
+        return parts.joined(separator: " ")
     }
 }
 
@@ -44,18 +59,19 @@ enum Verify {
     }
 
     static func stats(of grid: Grid) -> VerifyStats {
-        let base = grid.liveBytes()
+        let base = grid.liveCells()
         let n = grid.size
         let halo = grid.halo
         let stride = grid.stride
+        let slots = Int(GR_MAT_MAX)
 
         let lock = NSLock()
-        var counts: [UInt64] = [0, 0, 0, 0]
+        var counts = [UInt64](repeating: 0, count: slots)
         var matHash: UInt64 = 0
         var byteHash: UInt64 = 0
 
         DispatchQueue.concurrentPerform(iterations: n) { iy in
-            var c: [UInt64] = [0, 0, 0, 0]
+            var c = [UInt64](repeating: 0, count: slots)
             var mh: UInt64 = 0
             var bh: UInt64 = 0
             let rowBase = (iy + halo) * stride + halo
@@ -64,16 +80,16 @@ enum Verify {
             let idxBase = UInt64(iy) &* UInt64(n)
 
             for ix in 0..<n {
-                let b = base[rowBase + ix]
-                let m = UInt64(b & UInt8(truncatingIfNeeded: GR_MAT_MASK))
-                c[Int(m)] &+= 1
+                let cell = base[rowBase + ix]
+                let m = Cell.material(cell)
+                c[m] &+= 1
                 let idx = idxBase &+ UInt64(ix)
-                mh = mh &+ mix(idx, m)
-                bh = bh &+ mix(idx, UInt64(b))
+                mh = mh &+ mix(idx, UInt64(m))
+                bh = bh &+ mix(idx, UInt64(cell))
             }
 
             lock.lock()
-            for k in 0..<4 { counts[k] &+= c[k] }
+            for k in 0..<slots { counts[k] &+= c[k] }
             matHash = matHash &+ mh
             byteHash = byteHash &+ bh
             lock.unlock()
@@ -83,21 +99,20 @@ enum Verify {
         s.counts = counts
         s.matHash = matHash
         s.byteHash = byteHash
-        s.haloIntact = haloIsWall(grid)
+        s.haloIntact = haloIsStone(grid)
         return s
     }
 
-    /// The border is supposed to be immovable WALL. If a kernel writes into it,
-    /// interior counts alone would not notice, so check it explicitly -- it is
-    /// a few hundred thousand cells, which is nothing.
-    private static func haloIsWall(_ grid: Grid) -> Bool {
-        let base = grid.liveBytes()
+    /// The border is supposed to be immovable STONE. If a kernel writes into
+    /// it, interior counts alone would not notice, so check it explicitly.
+    private static func haloIsStone(_ grid: Grid) -> Bool {
+        let base = grid.liveCells()
         let w = grid.width, h = grid.height, halo = grid.halo, stride = grid.stride
-        let wall = UInt8(truncatingIfNeeded: GR_WALL)
+        let stone = Int(GR_STONE)
 
         func rowOK(_ y: Int, _ x0: Int, _ x1: Int) -> Bool {
             let r = y * stride
-            for x in x0..<x1 where (base[r + x] & UInt8(truncatingIfNeeded: GR_MAT_MASK)) != wall {
+            for x in x0..<x1 where Cell.material(base[r + x]) != stone {
                 return false
             }
             return true
@@ -112,15 +127,35 @@ enum Verify {
         return true
     }
 
-    /// Comparison summary printed at the end of a run. Deltas are signed so a
-    /// leak and a duplication read differently at a glance.
+    /// Comparison summary printed at the end of a run.
+    ///
+    /// TWO SEPARATE CLAIMS, and conflating them is how a reaction bug hides:
+    ///
+    ///   total_delta      MUST be 0 always, for every scene. Every interior
+    ///                    cell is written by exactly one thread every step, so
+    ///                    a nonzero total is a plumbing bug, not physics.
+    ///   per-material     Invariant only when no reaction row fires. The
+    ///                    default scene contains no tagged material, so it is
+    ///                    invariant there and `ok=1` means the movement
+    ///                    bijection held. In --scene soup reactions author new
+    ///                    matter on purpose and the deltas are DATA, not a
+    ///                    failure; `reactions=1` says so.
     static func conservationLine(first: VerifyStats, last: VerifyStats) -> String {
-        func d(_ i: Int) -> Int64 {
-            Int64(bitPattern: last.counts[i]) - Int64(bitPattern: first.counts[i])
+        var deltas: [String] = []
+        var anyMaterialDelta = false
+        for id in 0..<Int(GR_MAT_COUNT) {
+            let d = Int64(bitPattern: last.counts[id]) - Int64(bitPattern: first.counts[id])
+            if d != 0 { anyMaterialDelta = true }
+            deltas.append("\(Cell.name(id))=\(d)")
         }
-        let dw = d(1), ds = d(2), dl = d(3)
-        let ok = dw == 0 && ds == 0 && dl == 0 && last.haloIntact
-        return "CONSERVATION water_delta=\(dw) sand_delta=\(ds) wall_delta=\(dl) "
+        let totalDelta = Int64(bitPattern: last.total) - Int64(bitPattern: first.total)
+        let strayOK = last.strayCount == 0
+        let ok = totalDelta == 0 && last.haloIntact && strayOK
+
+        return "CONSERVATION total_delta=\(totalDelta) "
+             + "delta[" + deltas.joined(separator: " ") + "] "
+             + "reactions=\(anyMaterialDelta ? 1 : 0) "
+             + "stray=\(last.strayCount) "
              + "halo=\(last.haloIntact ? "ok" : "BROKEN") ok=\(ok ? 1 : 0)"
     }
 }

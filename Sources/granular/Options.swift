@@ -8,12 +8,34 @@ struct Options {
         case bench
         case verify
         case window
+        /// Headless exercise of the BRUSH path -- the one path that neither
+        /// --verify (never paints) nor an agent (may not open the window) could
+        /// reach. See PaintTest.swift.
+        case paintTest
     }
 
     var mode: Mode = .window
-    var scheme: Scheme = .passthrough
 
-    var size: Int = 1024
+    /// THE ONLY SCHEME WITH PHYSICS. It was `.passthrough` while propose/commit
+    /// was still being built, which meant a bare `granular` -- the exact command
+    /// a first-time human runs -- opened a world that renders correctly and
+    /// never moves. Nothing about that reads as "wrong scheme"; it reads as
+    /// "this project is broken". Now that propose/commit is the shipped kernel,
+    /// the default names it. `--scheme passthrough` still gets the old
+    /// behaviour, and the HUD names whichever scheme is live.
+    var scheme: Scheme = .proposeCommit
+
+    /// Which world to build. `default` is reaction-free, so per-material counts
+    /// are exactly invariant in it; `soup` fires reaction rows on purpose.
+    var scene: SceneKind = .standard
+
+    /// PRD criterion 11 is written about the DEFAULT grid ("Default grid >=
+    /// 2048^2 (4.2M cells) sustaining >= 60 sim steps/sec"), so the default is
+    /// 2048 and the headline claim is a claim about what actually ships. It was
+    /// 1024, which quietly made the criterion a statement about a flag nobody
+    /// passes. Measured on an idle M5: 0.97 ms/step, 1028 steps/sec, 17x the
+    /// requirement, and 1.9 ms of a 16.67 ms frame at the window's 2 steps/frame.
+    var size: Int = 2048
     var steps: Int = 200
     var warmup: Int = 20
     var seed: UInt32 = 1
@@ -49,7 +71,7 @@ struct Options {
     granular -- GPU falling sand spike (Metal, Apple Silicon, unified memory)
 
     USAGE
-      granular [--bench | --verify] [options]
+      granular [--bench | --verify | --paint-test] [options]
       granular                              # opens a window (human inspection only)
 
     MODES
@@ -59,13 +81,38 @@ struct Options {
       --verify           Headless. No window. Prints per-material counts and
                          checksums so mass conservation can be diffed across
                          steps and across runs.
+      --paint-test       Headless. No window. Drives the BRUSH -- paints every
+                         material, erases, strokes over the world edge, then
+                         steps the kernel and asserts the world is still legal.
+                         Covers the one path --verify cannot reach, because
+                         --verify never paints. Exit 1 on any failure.
       (neither)          Opens an AppKit window with an MTKView. For a human to
                          look at. Never use as an automated check.
 
     OPTIONS
       --scheme NAME      null | passthrough | margolus | propose-commit
-                         (default: passthrough)
-      --size N           Interior grid edge length, N x N cells (default 1024)
+                         (default: propose-commit -- the only one with physics)
+                         null/passthrough are performance floors, not sims:
+                         they render a world that never moves.
+                         NOTE: margolus is currently UNSUPPORTED -- it is a
+                         compiling no-op, see Kernels/Margolus.metal.
+      --scene NAME       default | mixed | soup | pile | tank | vessel |
+                         layers | lavawater | oilfire | garden
+                         (default: default)
+                         default   = stone/sand/water, NO reaction can fire, so
+                                     per-material counts are exactly invariant.
+                                     This is the scene the conservation claim is
+                                     made on, and its step-0 bytes are frozen.
+                         mixed     = default plus lava/oil/fire/plant pockets
+                         soup      = 92% occupancy, all ten materials, every
+                                     reaction row under pressure. Bench WORST
+                                     CASE: ~2.9x the default scene's cost.
+                         pile      = hopper onto a floor; --verify prints REPOSE
+                         tank      = 256-wide basin;      --verify prints LEVEL
+                         vessel    = sealed 45-deg diamond; --verify prints LEAK
+                         layers    = inverted oil/water/sand; prints ORDER
+                         lavawater | oilfire | garden = reaction scenes; TRAJ
+      --size N           Interior grid edge length, N x N cells (default 2048)
       --steps N          Measured steps (default 200)
       --warmup N         Steps run and discarded before measuring (default 20)
       --seed N           Scene generation seed (default 1)
@@ -81,10 +128,26 @@ struct Options {
       --scale N          Window mode: screen pixels per cell (default 1)
       -h, --help         This text
 
+    MEASUREMENT -- --verify runs whatever the scene declares. Env-configured, so
+    no flag of yours moved:
+      GR_MEASURE=1       Run every measurement the geometry supports
+      GR_PER_STEP=1      Emit REPOSE/LEVEL/ORDER every sampled step, i.e. a
+                         convergence curve rather than an endpoint
+      GR_QUIESCE_N=n     Identical samples required for quiesced=1 (default 8)
+      GR_ASCII=cols      ASCII dump at end of run   GR_ASCII_ROWS=rows
+      GR_PNG=path        PNG at end of run          GR_PNG_EVERY=n
+      GR_PNG_MAXDIM=n    Long side in pixels (default 1024)
+      GR_REGION=x,y,w,h  Interior region for both dumps
+      GR_SEAL_SHRINK=n   Positive control: shrink the radius the vessel LEAK
+                         check treats as sealed. MUST report escaped > 0.
+
     EXAMPLES
-      granular --bench --scheme passthrough --size 4096 --steps 200
-      granular --bench --scheme margolus --size 4096 --sweep-tg
-      granular --verify --scheme margolus --steps 200 --seed 1
+      granular                                       # window, 2048^2, physics on
+      granular --bench  --size 2048 --steps 200 --batch 8
+      granular --bench  --scene soup --size 2048 --steps 100 --batch 8   # worst case
+      granular --verify --scene soup --size 256 --steps 500 --verify-every 1
+      granular --verify --scene pile --size 512 --steps 12000            # repose
+      ./scenes-regress.sh                            # 10 scenes, all invariants
     """
 
     static func parse(_ argv: [String]) throws -> Options {
@@ -107,12 +170,19 @@ struct Options {
             switch a {
             case "--bench":         o.mode = .bench
             case "--verify":        o.mode = .verify
+            case "--paint-test":    o.mode = .paintTest
             case "--scheme":
                 let s = try next("--scheme")
                 guard let sc = Scheme(argument: s) else {
                     throw OptError("unknown scheme '\(s)'. Expected one of: \(Scheme.allNames)")
                 }
                 o.scheme = sc
+            case "--scene":
+                let s = try next("--scene")
+                guard let sk = SceneKind(argument: s) else {
+                    throw OptError("unknown scene '\(s)'. Expected one of: \(SceneKind.allNames)")
+                }
+                o.scene = sk
             case "--size":          o.size = try nextInt("--size")
             case "--steps":         o.steps = try nextInt("--steps")
             case "--warmup":        o.warmup = try nextInt("--warmup")

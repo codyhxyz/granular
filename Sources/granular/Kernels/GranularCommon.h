@@ -2,8 +2,8 @@
 //  GranularCommon.h  -- Metal-side kernel contract.
 //
 //  #include this at the top of every kernel file. It pulls in the shared
-//  CPU/GPU header and adds addressing helpers. Everything here is inline and
-//  free; none of it constrains your algorithm.
+//  CPU/GPU header, the property/reaction tables, and adds addressing helpers.
+//  Everything here is inline and free; none of it constrains your algorithm.
 //
 //  ==========================================================================
 //  BINDING CONTRACT -- IDENTICAL FOR EVERY COMPUTE KERNEL IN THIS PROJECT.
@@ -11,28 +11,34 @@
 //  not your kernel uses them. Never renumber. Never add a binding.
 //  ==========================================================================
 //
-//    buffer(0)   device uchar*         src      grid to READ this pass
-//    buffer(1)   device uchar*         dst      grid to WRITE this pass
-//    buffer(2)   device uchar*         intent   scratch, one byte per cell
+//    buffer(0)   device uchar4*        src      grid to READ this pass
+//    buffer(1)   device uchar4*        dst      grid to WRITE this pass
+//    buffer(2)   device uchar*         intent   scratch, ONE BYTE per cell
 //    buffer(3)   constant GRUniforms&  u
 //    buffer(4)   device atomic_uint*   dbg      16 counters, zeroed each step
 //
-//    texture(0)  texture2d<uint, access::read_write>   srcTex
-//    texture(1)  texture2d<uint, access::read_write>   dstTex
-//    texture(2)  texture2d<uint, access::read_write>   intentTex
+//    texture(0)  texture2d<uint, access::read_write>   srcTex     rgba8Uint
+//    texture(1)  texture2d<uint, access::read_write>   dstTex     rgba8Uint
+//    texture(2)  texture2d<uint, access::read_write>   intentTex  r8Uint
 //
-//  srcTex/dstTex/intentTex are r8Uint LINEAR TEXTURE VIEWS OVER THE EXACT SAME
-//  BYTES as buffer(0)/(1)/(2). Zero copy, same physical pages, unified memory.
+//  THE CELL IS FOUR BYTES (see GranularShaderTypes.h). The grid buffers are
+//  `uchar4 *` and the grid textures are rgba8Uint LINEAR VIEWS OVER THE EXACT
+//  SAME BYTES. The intent buffer is still one byte per cell and its texture
+//  view is r8Uint. Zero copy, same physical pages, unified memory.
 //  Use whichever view suits you; do not mix views of the same grid inside one
 //  dispatch. Texture width is `u.width` (padded), NOT `u.stride`.
-//  r8Uint is an integer format: use tex.read(uint2(x,y)).r -- sample() is
-//  not available and will not compile.
+//  These are integer formats: use tex.read(uint2(x,y)) -- sample() is not
+//  available and will not compile.
+//
+//  INDEXING IS IN CELLS, NOT BYTES. u.stride is CELLS PER ROW. `gr_index`
+//  returns a cell index; it is correct for both `uchar4 *grid` and
+//  `uchar *intent` because they have the same geometry.
 //
 //  IN-PLACE VS PING-PONG. If GR_FLAG_DOUBLE_BUFFER is clear in u.flags then
 //  buffer(0) and buffer(1) ALIAS THE SAME ALLOCATION and you are updating in
-//  place -- legal only if each cell is read and written by exactly one thread
-//  (Margolus). If the flag is set they are distinct and you MUST write every
-//  cell you are responsible for, or matter silently vanishes.
+//  place -- legal only if each cell is read and written by exactly one thread.
+//  If the flag is set they are distinct and you MUST write every cell you are
+//  responsible for, or matter silently vanishes.
 //
 //  ==========================================================================
 //  DISPATCH CONTRACT
@@ -49,17 +55,14 @@
 //    Margolus
 //        threadsPerGrid = (size/2 + 1, size/2 + 1, 1)
 //        gid indexes a 2x2 BLOCK. Use gr_block_origin(u, gid).
-//        The +1 and the halo together guarantee the phase-shifted block grid
-//        still covers every interior cell and never leaves the allocation.
 //
 //  threadsPerThreadgroup comes from --tg (default 32x8, Margolus 32x2).
-//  Sweep it with --sweep-tg; you do not need to touch Swift to retune it.
 //
 //  ==========================================================================
 //  THE BORDER
 //  ==========================================================================
 //  A ring of `halo` cells (default 16, always even, always >= chainDepth) on
-//  all four sides is GR_WALL and is never dispatched over. So:
+//  all four sides is GR_STONE and is never dispatched over. So:
 //    * every radius-<=halo read from an interior cell is in bounds
 //    * "out of bounds reads as 0 == EMPTY" mass-sink bugs are structurally
 //      impossible
@@ -67,6 +70,16 @@
 //  Do not write into the halo. Nothing checks, but a checksum will drift.
 //
 //  Y GROWS DOWNWARD. Gravity is +y. Row 0 is the top of the world.
+//  A material with `rises` set has its OWN vertical sign flipped; see
+//  gr_rung_dir(). Nothing else in the engine knows about up.
+//
+//  ==========================================================================
+//  HASHING AND HALO INVARIANCE
+//  ==========================================================================
+//  Hash on INTERIOR coordinates (gid), never on absolute cell coordinates.
+//  Halo thickness is an implementation detail with no physical meaning, so it
+//  must not change a single tie-break. (This was FINDINGS defect 2; it is
+//  fixed here and --verify must stay bit-identical across --halo.)
 //
 
 #ifndef GRANULAR_COMMON_H
@@ -75,11 +88,86 @@
 #include <metal_stdlib>
 #include "GranularShaderTypes.h"
 
+/// The blocker column that marks a reaction row as a BUDGET rather than a
+/// CONTACT. See "DECAY ROWS" further down for the full explanation; it is
+/// defined up here, ahead of the data, because Materials.h writes it.
+#define GR_DECAY GR_TAG_MATCH(0)
+
+// ---------------------------------------------------------------------------
+//  THE SIXTH RUNG BIT -- "this material may hop MORE than one cell laterally"
+// ---------------------------------------------------------------------------
+//  The contract's ladder byte names five rungs in bits 0..4 (GR_RUNG_V ..
+//  GR_RUNG_R) and leaves bits 5..7 free. Bit 5 is claimed here, ahead of the
+//  data, exactly like GR_DECAY above: it is a LADDER COLUMN, read by the one
+//  evaluator, never branched on by material id.
+//
+//      GR_RUNG_HOP clear -> LOOK 2,             JUMP 2
+//      GR_RUNG_HOP set   -> LOOK GR_HOP_LOOK,   JUMP GR_HOP_JUMP
+//
+//  TWO NUMBERS, NOT ONE, AND THEY DO DIFFERENT JOBS. See the LATERAL RUN
+//  section of ProposeCommit.metal's header for the derivation:
+//
+//      LOOK sets the SETTLED ANGLE.  A heap stops at arctan(1 / look), because
+//           look is how far a surface cell can see a place worth going. Look 1
+//           is 45 degrees -- the machined pyramid the PRD rejects. Look 2 is
+//           26.57 degrees, which is a sand pile. Look 256 is 0.2 degrees across
+//           a 256-wide basin, i.e. dead level, which is what water must do.
+//
+//      JUMP sets the SPEED.  It is how far the cell actually travels in one
+//           step, so basin levelling is O(n^2 / jump).
+//
+//  Splitting them is what makes both affordable. LOOK is paid on the propose
+//  side by SURFACE cells only, and it stops at the first occupied cell, so a
+//  settled pool pays 1-2 loads. JUMP is paid on the commit side by every VOID
+//  cell in the winner scan, so it is the one that has to stay small.
+#define GR_RUNG_HOP 32
+
+/// The lateral look/jump of a material WITHOUT GR_RUNG_HOP, in cells.
+/// 2 is not a magnitude, it is "one cell of run past the blocked diagonal":
+/// the smallest look that is not 45 degrees. See the LATERAL RUN section of
+/// ProposeCommit.metal.
+#define GR_HOP_SHORT 2
+
+/// How far a material WITH GR_RUNG_HOP looks for somewhere worth flowing to.
+/// Sized to be >= the widest basin any acceptance scene builds (PRD criterion 5
+/// is a 256-wide tank), because a surface only flattens as far as it can see:
+/// the terminal profile is a ramp of one cell per `look` columns.
+#define GR_HOP_LOOK 256
+
+/// How far a material WITH GR_RUNG_HOP may TRAVEL in one step. Must be a power
+/// of two: hop distances are QUANTISED to powers of two (see gr_hop_code), so
+/// this is also the last rung of the ladder 2, 4, 8, 16, 32, 64.
+///
+/// It is a SPEED knob and nothing else -- it cannot move the settled angle,
+/// which is arctan(1/look). Doubling it roughly halves the time a basin takes
+/// to level and adds exactly ONE slot to the commit-side winner scan.
+///
+/// MEASURED, both halves of the trade, on an M5. Levelling is --scene tank
+/// --size 256 --seed 7; cost is --bench --size 2048 --steps 200 --batch 8,
+/// against the same tree with the whole lateral run reverted (1.04 / 3.25 ms):
+///
+///    JUMP  rungs   default   soup    tank level=1 at   tank FIXED POINT at
+///      2     1     1.23 ms  3.80 ms      22500              24250
+///      8     3     1.37 ms  4.04 ms       7000               8750
+///     32     5     1.48 ms  4.10 ms       3250               5000
+///     64     6     1.54 ms  4.12 ms       2500               4250
+///
+/// Nine times the levelling speed for a quarter of the cost of the first rung.
+/// The scan is logarithmic and the levelling is linear, so this trade only gets
+/// better with distance; 64 is where it stops mattering, because 64 is already
+/// a quarter of the 256-column basin.
+#define GR_HOP_JUMP 64
+
+/// Number of quantised hop rungs: 2, 4, ... GR_HOP_JUMP.
+#define GR_HOP_RUNGS 6
+
+#include "Materials.h"
+
 using namespace metal;
 
 // --- addressing -----------------------------------------------------------
 
-/// Byte offset of an ABSOLUTE (padded-grid) cell coordinate.
+/// CELL index of an ABSOLUTE (padded-grid) cell coordinate.
 /// Uses stride, not width. Always use this.
 inline uint gr_index(constant GRUniforms &u, uint x, uint y) {
     return y * u.stride + x;
@@ -95,43 +183,340 @@ inline uint2 gr_cell(constant GRUniforms &u, uint2 gid) {
 }
 
 /// Margolus block id -> absolute coordinate of the block's top-left cell.
-///
-/// ox/oy are the phase offsets. Subtracting them (rather than adding) keeps the
-/// block lattice inside the allocation for every phase, because halo >= 1.
-/// Cell layout within the block:
-///     (ox0,oy0)=top-left  (ox0+1,oy0)=top-right
-///     (ox0,oy0+1)=bot-left (ox0+1,oy0+1)=bot-right
 inline uint2 gr_block_origin(constant GRUniforms &u, uint2 gid, uint ox, uint oy) {
     return uint2(u.halo - ox + 2u * gid.x,
                  u.halo - oy + 2u * gid.y);
 }
 
-/// Convenience phase decode: (0,0) (1,0) (0,1) (1,1) cycling with the step.
-/// You are NOT obliged to use this -- Margolus owns its own phase policy and
-/// may derive whatever it wants from u.stepLo.
 inline uint gr_phase_ox(constant GRUniforms &u) { return u.phase & 1u; }
 inline uint gr_phase_oy(constant GRUniforms &u) { return (u.phase >> 1) & 1u; }
 
 // --- cell field accessors -------------------------------------------------
+//
+//  byte 0 material | byte 1 regA | byte 2 regB | byte 3 flags
 
-inline uint  gr_mat(uchar c)   { return (uint)c & (uint)GR_MAT_MASK; }
-inline bool  gr_flow(uchar c)  { return (c & (uchar)GR_FLOW_BIT) != 0; }
-inline uint  gr_tint(uchar c)  { return ((uint)c >> GR_TINT_SHIFT) & (uint)GR_TINT_MASK; }
+/// Material id, MASKED into the table's index range. A corrupt byte therefore
+/// indexes an inert unused row instead of running off the end of the table.
+inline uint gr_mat(uchar4 c)   { return (uint)c.x & (uint)(GR_MAT_MAX - 1); }
+inline uint gr_regA(uchar4 c)  { return (uint)c.y; }
+inline uint gr_regB(uchar4 c)  { return (uint)c.z; }
+inline uint gr_flags(uchar4 c) { return (uint)c.w; }
 
-/// Replace the material of a cell, preserving FLOW and TINT.
-inline uchar gr_with_mat(uchar c, uint m) {
-    return (uchar)((c & (uchar)~GR_MAT_MASK) | (uchar)(m & (uint)GR_MAT_MASK));
+inline bool gr_flow(uchar4 c)  { return (c.w & (uchar)GR_F_FLOW) != 0; }
+
+inline uchar4 gr_with_flow(uchar4 c, bool right) {
+    c.w = right ? (uchar)(c.w | (uchar)GR_F_FLOW)
+                : (uchar)(c.w & (uchar)~GR_F_FLOW);
+    return c;
 }
 
-inline uchar gr_with_flow(uchar c, bool right) {
-    return right ? (uchar)(c | (uchar)GR_FLOW_BIT)
-                 : (uchar)(c & (uchar)~GR_FLOW_BIT);
+/// Replace the material of a cell in place. regA (the colour grain and the
+/// probability decorrelator) rides along; regB is a budget belonging to the
+/// OLD material and is cleared.
+inline uchar4 gr_with_mat(uchar4 c, uint m) {
+    c.x = (uchar)(m & 0xFFu);
+    c.z = 0;
+    return c;
 }
 
-/// A fully-empty cell: material EMPTY, no flow, no tint. Use this when you must
-/// manufacture an empty cell rather than move an existing one, so that the
-/// byte-level checksum stays meaningful.
-inline uchar gr_empty_cell() { return (uchar)GR_EMPTY; }
+/// A fully-empty cell. Use this when you must MANUFACTURE a void cell rather
+/// than move an existing one, so the byte-level checksum stays meaningful.
+inline uchar4 gr_void_cell() { return uchar4((uchar)GR_EMPTY, 0, 0, 0); }
+
+// --- the property table ---------------------------------------------------
+
+inline bool gr_is_void(uint m)        { return gMaterials[m].isVoid != 0; }
+inline bool gr_displaceable(uint m)   { return gMaterials[m].displaceable != 0; }
+inline uint gr_density(uint m)        { return (uint)gMaterials[m].density; }
+inline uint gr_ladder(uint m)         { return (uint)gMaterials[m].ladder; }
+inline bool gr_rises(uint m)          { return gMaterials[m].rises != 0; }
+inline uint gr_topple_p(uint m)       { return (uint)gMaterials[m].toppleP; }
+inline uint gr_lateral_p(uint m)      { return (uint)gMaterials[m].lateralP; }
+
+// --- directions -----------------------------------------------------------
+//
+//      0  ( 0, +1)  down          4  (+1,  0)  right
+//      1  (-1, +1)  down-left     5  ( 0, -1)  up
+//      2  (+1, +1)  down-right    6  (-1, -1)  up-left
+//      3  (-1,  0)  left          7  (+1, -1)  up-right
+
+//  The eight deltas as ONE 32-BIT CONSTANT, one nibble per direction:
+//      nibble(dir) = (dx + 1) | ((dy + 1) << 2)
+//
+//  Written as a switch this is an eight-way compare chain, and BOTH kernels
+//  index it with a runtime direction (the rotated contact probe, the mirror-pair
+//  selectors in pc_winner, the blocker scan). Two shifts and two masks instead
+//  of eight compares, on every one of those, and it is the same numbers.
+//
+//      dir      0    1    2    3    4    5    6    7
+//      (dx,dy) 0,1 -1,1  1,1 -1,0  1,0  0,-1 -1,-1 1,-1
+//      nibble   9    8    A    4    6    1    0    2
+#define GR_DIR_PACK 0x20164A89u
+
+inline int2 gr_dir_delta(uint dir) {
+    const uint n = (GR_DIR_PACK >> (dir * 4u)) & 0xFu;
+    return int2((int)(n & 3u) - 1, (int)(n >> 2) - 1);
+}
+
+/// Rung k (0=V, 1=VL, 2=VR, 3=L, 4=R) of a material with vertical sign
+/// `rises` -> direction index. THE ONLY PLACE THE SIGN IS APPLIED.
+inline uint gr_rung_dir(uint k, bool rises) {
+    return (k < 3u) ? (k + (rises ? 5u : 0u)) : k;
+}
+
+/// Bit of GR_RUNG_* for rung k.
+inline uint gr_rung_bit(uint k) { return 1u << k; }
+
+// --- intent codes ---------------------------------------------------------
+
+inline uint gr_intent(uint dir, uint kind) { return 1u + dir * (uint)GR_I_KINDS + kind; }
+inline uint gr_intent_dir(uint code)  { return (code - 1u) / (uint)GR_I_KINDS; }
+inline uint gr_intent_kind(uint code) { return (code - 1u) % (uint)GR_I_KINDS; }
+
+// --- lateral HOP codes -----------------------------------------------------
+//
+//  A SIXTH FAMILY OF INTENT CODES, disjoint from the 25 the contract names.
+//  The contract's codes are 0 (NONE) and 1..24 (dir x kind); everything from
+//  GR_I_CODE_COUNT up is a lateral hop, and hop DISTANCES ARE QUANTISED TO
+//  POWERS OF TWO -- 2, 4, 8, 16, 32, 64:
+//
+//      code = GR_I_CODE_COUNT + (log2(k) - 1) * 2 + (moving right ? 1 : 0)
+//
+//  THE DISTANCE IS IN THE CODE, AND THAT IS THE WHOLE SOUNDNESS ARGUMENT
+//  (lemma L8 in ProposeCommit.metal). A destination looking for the cell that
+//  hopped into it tests slot k against exactly the code for distance k, so two
+//  cells at different distances can never both claim it.
+//
+//  WHY QUANTISED. The destination has to test one slot per LEGAL DISTANCE, and
+//  it pays that on every void cell in the world. Linear distances make the
+//  commit scan O(jump) -- 64 loads a side, which measured +64% on the 2048
+//  default bench. Powers of two make it O(log jump) -- SIX loads a side for the
+//  same reach. The mover rounds its travel DOWN to the nearest rung and loses
+//  at most half of one step's distance, which is a speed cost of well under 2x
+//  against a scan cost of 10x. Cheapest trade in the file.
+//
+//  Distance 1 is deliberately NOT in this family: a one-cell lateral is an
+//  ordinary dir 3 / dir 4 move and may be a SWAP, which a hop may never be.
+
+#define GR_I_HOP_BASE ((uint)GR_I_CODE_COUNT)
+
+/// `k` MUST be a power of two in [2, GR_HOP_JUMP] -- see gr_hop_round.
+inline uint gr_hop_code(uint k, bool right) {
+    return GR_I_HOP_BASE + (uint)(31 - clz(k) - 1) * 2u + (right ? 1u : 0u);
+}
+inline bool gr_is_hop(uint code)    { return code >= GR_I_HOP_BASE; }
+inline uint gr_hop_dist(uint code)  { return 2u << ((code - GR_I_HOP_BASE) >> 1); }
+inline bool gr_hop_right(uint code) { return ((code - GR_I_HOP_BASE) & 1u) != 0u; }
+
+/// Round a travel distance DOWN onto the quantised ladder. 1 stays 1 (that is
+/// the ordinary distance-1 rung, not a hop); anything above becomes the largest
+/// power of two that fits.
+inline uint gr_hop_round(uint k) {
+    return (k < 2u) ? k : (1u << (31u - clz(k)));
+}
+
+/// How far `id` may TRAVEL laterally in one step. Pure table read -- no branch
+/// on material id.
+inline uint gr_hop_jump(uint id) {
+    return ((gr_ladder(id) & (uint)GR_RUNG_HOP) != 0u)
+         ? (uint)GR_HOP_JUMP
+         : (uint)GR_HOP_SHORT;
+}
+
+/// How far `id` may SEE along its own row when deciding whether moving that way
+/// is worth anything. Always >= gr_hop_jump.
+inline uint gr_hop_look(uint id) {
+    return ((gr_ladder(id) & (uint)GR_RUNG_HOP) != 0u)
+         ? (uint)GR_HOP_LOOK
+         : (uint)GR_HOP_SHORT;
+}
+
+// --- reaction table -------------------------------------------------------
+
+//  ROW MATCHING IS ON THE HOT PATH AND IS WRITTEN FOR IT.
+//
+//  The naive form -- loop the table, call a matcher that re-reads
+//  gMaterials[id].tags on every row -- costs one dependent constant load PER
+//  ROW PER CALL, and the propose pass makes up to eight calls per cell. That
+//  made a 13-row table 28% slower than a 3-row one. Measured, not guessed.
+//
+//  So the tag byte is loaded ONCE and passed in, and the (mover, blocker) match
+//  is split in two: the mover half depends only on the cell's own material and
+//  is hoisted out of the neighbour loop as a BITMASK OF CANDIDATE ROWS; the
+//  blocker half then tests only those candidates. A cell whose material appears
+//  on no mover column gets mask 0 and does no per-neighbour work at all.
+
+/// A row column matches a material id either exactly or by tag class.
+/// `tags` is gMaterials[id].tags, hoisted by the caller.
+inline bool gr_row_match_t(uchar col, uint id, uint tags) {
+    if ((col & (uchar)GR_MATCH_IS_TAG) != 0) {
+        return (tags & (uint)(col & (uchar)0x7F)) != 0u;
+    }
+    return (uint)col == id;
+}
+
+inline bool gr_row_match(uchar col, uint id) {
+    return gr_row_match_t(col, id, (uint)gMaterials[id].tags);
+}
+
+// ---------------------------------------------------------------------------
+//  DECAY ROWS -- regB budgets, expressed in the reaction table
+// ---------------------------------------------------------------------------
+//
+//  PRINCIPLES 7 asks for `transported-with-decrement` as the way a rule gets a
+//  budget, and the contract gives us regB to hold it. It does NOT give
+//  GRMaterial a column for "how long do I live" or "what do I become when the
+//  timer runs out", and the header is frozen. So the budget is expressed in the
+//  table we DO have room in:
+//
+//      A reaction row whose BLOCKER column is exactly GR_DECAY is a DECAY row,
+//      not a contact row.
+//
+//          mover        the material (or tag class) the budget belongs to
+//          _pad[0]      LIFETIME. regB counts UP once per step; the row becomes
+//                       eligible to fire when regB reaches this.
+//          p            probability /255 that it fires on each eligible step,
+//                       so a lifetime is a hard floor plus a geometric tail.
+//                       p = 255 is a crisp fixed lifetime.
+//          newMover     what the material becomes. GR_KEEP makes the row a pure
+//                       timer that never transforms (still useful: regB is then
+//                       a saturating age the renderer can read).
+//          newBlocker   unused.
+//
+//  WHY GR_DECAY CANNOT COLLIDE WITH A REAL ROW. It is GR_TAG_MATCH(0): "match
+//  any material carrying none of the tag bits". `tags & 0` is zero for every
+//  material, so a row with that blocker matches NOTHING and is already dead
+//  weight as a contact row. Giving the one unreachable encoding a second
+//  meaning takes nothing away from anybody. In particular it does NOT claim
+//  rows like { FIRE, FIRE } or { SMOKE, SMOKE }, which are meaningful contact
+//  rows (a flame suffocating in its own smoke) and stay meaningful.
+//
+//  Decay rows are skipped by gr_reaction_find / gr_can_be_mover /
+//  gr_can_be_blocker so the contact scan never wastes a compare on them.
+//
+//  FOR THE DATA OWNER -- what a row looks like, copy-paste:
+//
+//      // fire burns for ~30 steps and then it is smoke, wherever it is and
+//      // whatever it is touching.
+//      { GR_FIRE,  GR_DECAY, 255, GR_SMOKE, GR_KEEP, { 30, 0, 0 } },
+//      // smoke fades to nothing after ~90. AUTHORED destruction; cell counts
+//      // still balance because EMPTY is a counted material.
+//      { GR_SMOKE, GR_DECAY, 255, GR_EMPTY, GR_KEEP, { 90, 0, 0 } },
+//      // a whole tag class on one row, and GR_KEEP makes it a PURE TIMER --
+//      // regB just becomes a saturating age the renderer can shade by.
+//      { GR_TAG_MATCH(GR_TAG_DOUSING), GR_DECAY, 255, GR_KEEP, GR_KEEP, { 0,0,0 } },
+//
+//  A decay row is the ONLY way to make a material's behaviour depend on how
+//  long it has existed rather than on what it is next to. Everything else in
+//  the engine is memoryless.
+//
+//  WHY COUNT UP AND NOT DOWN. regB is ZERO-INITIALISED by the contract, and
+//  gr_with_mat() zeroes it on every identity change. Counting up therefore
+//  means "a cell that has just been created, by the scene generator, by the
+//  brush, or by a reaction, is newborn" with no cooperation from the host and
+//  no stamping pass. Counting down would make every zero-initialised cell dead
+//  on arrival. Same mechanism, opposite sign, one fewer thing to get wrong.
+//
+//  COST WHEN UNUSED IS ZERO-ISH: gr_decay_find returns -1 for every material if
+//  the table has no decay rows, and the ageing helper then never touches regB,
+//  so a table without decay rows is bit-identical to one that never had the
+//  mechanism.
+
+/// Is row `r` a decay row rather than a contact row?
+inline bool gr_is_decay_row(uint r) {
+    return (uint)gReactions[r].blocker == (uint)GR_DECAY;
+}
+
+/// The decay row for `id`, or -1. First match wins, as everywhere else, and the
+/// mover column may be a tag so one row can budget a whole class.
+inline int gr_decay_find(uint id) {
+    const uint tags = (uint)gMaterials[id].tags;
+    for (uint r = 0u; r < (uint)GR_REACTION_COUNT; ++r) {
+        if (gr_is_decay_row(r) && gr_row_match_t(gReactions[r].mover, id, tags)) return (int)r;
+    }
+    return -1;
+}
+
+/// Lifetime of `id` in steps, 0 if it has no decay row. Exposed so the RENDER
+/// pass can shade a cell by regB/lifetime -- PRINCIPLES 1 requires the fuel
+/// channel to be visible, and this is the one number it needs.
+inline uint gr_lifetime(uint id) {
+    const int r = gr_decay_find(id);
+    return (r < 0) ? 0u : (uint)gReactions[r]._pad[0];
+}
+
+static_assert(GR_REACTION_COUNT <= 32,
+              "gr_mover_rows packs one bit per reaction row into a uint; "
+              "a table longer than 32 rows needs a wider mask.");
+
+/// The set of CONTACT rows whose MOVER column matches `id`, as a bitmask over
+/// row indices. Computed once per cell; `gr_reaction_pick` then costs one tag
+/// load per neighbour plus one compare per CANDIDATE row instead of per row.
+/// A mask of 0 means "reacts with nothing", which is most of the world.
+inline uint gr_mover_rows(uint id) {
+    const uint tags = (uint)gMaterials[id].tags;
+    uint m = 0u;
+    for (uint r = 0u; r < (uint)GR_REACTION_COUNT; ++r) {
+        if (gr_is_decay_row(r)) continue;
+        if (gr_row_match_t(gReactions[r].mover, id, tags)) m |= (1u << r);
+    }
+    return m;
+}
+
+/// FIRST MATCH WINS: the lowest set bit of `moverRows` whose blocker column
+/// also matches. Table order is bit order, so `ctz` IS "first match".
+inline int gr_reaction_pick(uint moverRows, uint blocker) {
+    if (moverRows == 0u) return -1;
+    const uint btags = (uint)gMaterials[blocker].tags;
+    uint m = moverRows;
+    while (m != 0u) {
+        const uint r = (uint)ctz(m);
+        if (gr_row_match_t(gReactions[r].blocker, blocker, btags)) return (int)r;
+        m &= m - 1u;
+    }
+    return -1;
+}
+
+/// One neighbour of the contact probe: the void is not contact, everything else
+/// is a row lookup. Split out so the propose pass can issue all eight of these
+/// as straight-line, mutually independent work.
+inline int gr_probe(uint moverRows, uint blocker) {
+    return gr_is_void(blocker) ? -1 : gr_reaction_pick(moverRows, blocker);
+}
+
+/// Bit b set iff material b, used as a BLOCKER, matches some row in moverRows.
+/// Every table index in here is a literal, so it folds to pure ALU.
+inline uint gr_blocker_accept(uint moverRows) {
+    uint acc = 0u;
+    for (uint b = 0u; b < (uint)GR_MAT_MAX; ++b) {
+        if (gr_probe(moverRows, b) >= 0) acc |= (1u << b);
+    }
+    return acc;
+}
+
+/// FIRST MATCH WINS, in table order. Returns -1 for no row.
+/// Pure function of (mover, blocker) so the mover's thread and the blocker's
+/// thread reach the same row with no communication. Defined in terms of the two
+/// helpers above so the fast path and the canonical path cannot drift.
+inline int gr_reaction_find(uint mover, uint blocker) {
+    return gr_reaction_pick(gr_mover_rows(mover), blocker);
+}
+
+/// Could `id` ever appear on the MOVER side of a contact row? Lets the propose
+/// pass skip its whole contact probe for materials that react with nothing --
+/// which, with a sane table, is most of the world (sand, stone, empty).
+inline bool gr_can_be_mover(uint id) { return gr_mover_rows(id) != 0u; }
+
+/// Could `id` ever appear on the BLOCKER side of any row? Lets the commit pass
+/// skip its neighbour scan entirely for the overwhelming majority of cells.
+inline bool gr_can_be_blocker(uint id) {
+    const uint tags = (uint)gMaterials[id].tags;
+    for (uint r = 0u; r < (uint)GR_REACTION_COUNT; ++r) {
+        if (gr_is_decay_row(r)) continue;
+        if (gr_row_match_t(gReactions[r].blocker, id, tags)) return true;
+    }
+    return false;
+}
 
 // --- misc -----------------------------------------------------------------
 
@@ -146,9 +531,6 @@ inline uint gr_hash3(uint x, uint y, uint s) {
 }
 
 /// Debug counter slots in buffer(4). 16 uints, zeroed by the host every step.
-/// Bump them with atomic_fetch_add_explicit(&dbg[slot], 1, memory_order_relaxed).
-/// --bench --dbg prints them. Purely for your own instrumentation; nothing in
-/// the scaffold interprets them.
 #define GR_DBG_SLOTS 16
 
 #endif // GRANULAR_COMMON_H

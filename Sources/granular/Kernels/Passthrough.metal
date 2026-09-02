@@ -10,10 +10,12 @@
 //                     The compiler cannot delete it because the store is behind
 //                     a condition it cannot prove false.
 //
-//    passthrough_step Copies src -> dst verbatim, one byte per thread, via the
+//    passthrough_step Copies src -> dst verbatim, one CELL per thread, via the
 //                     ping-pong path. This is the MEMORY-TRAFFIC FLOOR for any
-//                     double-buffered scheme: 1 byte read + 1 byte written per
-//                     cell. No real scheme can beat it while double-buffering.
+//                     double-buffered scheme: 4 bytes read + 4 bytes written
+//                     per cell. No real scheme can beat it while
+//                     double-buffering. NOTE: the cell is now 4 bytes, so this
+//                     number is 4x what the 1-byte spike measured.
 //
 //  So: null = launch cost, passthrough = launch + full round-trip bandwidth.
 //  Every scheme's number should be read as "how much on top of passthrough".
@@ -21,8 +23,8 @@
 
 #include "GranularCommon.h"
 
-kernel void null_step(device uchar               *src     [[buffer(0)]],
-                      device uchar               *dst     [[buffer(1)]],
+kernel void null_step(device uchar4              *src     [[buffer(0)]],
+                      device uchar4              *dst     [[buffer(1)]],
                       device uchar               *intent  [[buffer(2)]],
                       constant GRUniforms        &u       [[buffer(3)]],
                       device atomic_uint         *dbg     [[buffer(4)]],
@@ -35,8 +37,8 @@ kernel void null_step(device uchar               *src     [[buffer(0)]],
     }
 }
 
-kernel void passthrough_step(device const uchar         *src     [[buffer(0)]],
-                             device uchar               *dst     [[buffer(1)]],
+kernel void passthrough_step(device const uchar4        *src     [[buffer(0)]],
+                             device uchar4              *dst     [[buffer(1)]],
                              device uchar               *intent  [[buffer(2)]],
                              constant GRUniforms        &u       [[buffer(3)]],
                              device atomic_uint         *dbg     [[buffer(4)]],

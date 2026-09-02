@@ -14,9 +14,10 @@ func fail(_ message: String, code: Int32) -> Never {
 do {
     let opts = try Options.parse(Array(CommandLine.arguments.dropFirst()))
     switch opts.mode {
-    case .bench:  try Bench.run(opts: opts)
-    case .verify: try VerifyMode.run(opts: opts)
-    case .window: try WindowMode.run(opts: opts)
+    case .bench:     try Bench.run(opts: opts)
+    case .verify:    try VerifyMode.run(opts: opts)
+    case .window:    try WindowMode.run(opts: opts)
+    case .paintTest: try PaintTest.run(opts: opts)
     }
 } catch let e as OptError {
     fail(e.description, code: 2)

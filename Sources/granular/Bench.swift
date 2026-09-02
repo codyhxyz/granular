@@ -28,6 +28,7 @@ enum Bench {
     static func run(opts: Options) throws {
         let ctx = try GPUContext()
         printDeviceInfo(ctx, opts: opts)
+        Scheme.warnIfUnsupported(opts.scheme)
 
         let shapes: [(w: Int, h: Int)?]
         if opts.sweepThreadgroups {
@@ -56,7 +57,7 @@ enum Bench {
     private static func runOne(ctx: GPUContext, opts: Options,
                                threadgroup: (w: Int, h: Int)?) throws {
         let grid = try Grid(device: ctx.device, size: opts.size, halo: opts.halo)
-        Scene.generate(into: grid, seed: opts.seed)
+        Scene.generate(into: grid, seed: opts.seed, kind: opts.scene)
 
         let sim = try Simulator(ctx: ctx, grid: grid, opts: opts,
                                 threadgroupOverride: threadgroup)
@@ -169,10 +170,11 @@ enum Bench {
         if let b = before, let a = after { print(Verify.conservationLine(first: b, last: a)) }
 
         print(String(format:
-            "RESULT scheme=%@ size=%d halo=%d steps=%d warmup=%d batch=%d passes=%d tg=%@ "
+            "RESULT scheme=%@ scene=%@ size=%d halo=%d steps=%d warmup=%d batch=%d passes=%d tg=%@ "
           + "mode=%@ ms_per_step=%.4f gpu_ms=%.4f gpu_span_ms=%.4f overhead_ms=%.4f "
           + "steps_per_sec=%.1f cells_per_sec=%.3e steps_per_frame_60hz=%.1f",
-            opts.scheme.name, opts.size, opts.halo, opts.steps, opts.warmup, opts.batch,
+            opts.scheme.name, opts.scene.name,
+            opts.size, opts.halo, opts.steps, opts.warmup, opts.batch,
             sim.passes.count, tgDesc,
             sim.doubleBuffer ? "pingpong" : "inplace",
             msPerStep, gpuMs, gpuSpanMs, max(0, msPerStep - gpuMs),
@@ -287,15 +289,23 @@ enum Bench {
             + "max_working_set_mb=\(d.recommendedMaxWorkingSetSize / (1024 * 1024)) "
             + "max_threadgroup_memory=\(d.maxThreadgroupMemoryLength)")
 
+        // Mirror of Grid's stride derivation, so the reported geometry is the
+        // geometry that will actually be allocated.
+        func gcd(_ a: Int, _ b: Int) -> Int { b == 0 ? a : gcd(b, a % b) }
         let halo = opts.halo
         let padded = opts.size + 2 * halo
-        let align = max(1, d.minimumLinearTextureAlignment(for: .r8Uint))
-        let stride = ((padded + align - 1) / align) * align
-        let mib = Double(stride * padded) / (1024 * 1024)
-        print(String(format: "INFO grid_interior=%dx%d padded=%dx%d stride=%d "
-                           + "linear_texture_alignment=%d bytes_per_grid_mib=%.2f "
-                           + "resident_mib=%.2f",
-                     opts.size, opts.size, padded, padded, stride, align, mib, mib * 3))
+        let alignR8 = max(1, d.minimumLinearTextureAlignment(for: .r8Uint))
+        let alignRGBA = max(1, d.minimumLinearTextureAlignment(for: .rgba8Uint))
+        let needRGBA = max(1, alignRGBA / gcd(alignRGBA, Grid.cellBytes))
+        let unit = alignR8 / gcd(alignR8, needRGBA) * needRGBA
+        let stride = ((padded + unit - 1) / unit) * unit
+        let gridMiB = Double(stride * padded * Grid.cellBytes) / (1024 * 1024)
+        let intentMiB = Double(stride * padded) / (1024 * 1024)
+        print(String(format: "INFO grid_interior=%dx%d padded=%dx%d stride_cells=%d "
+                           + "cell_bytes=%d align_r8=%d align_rgba8=%d "
+                           + "bytes_per_grid_mib=%.2f resident_mib=%.2f",
+                     opts.size, opts.size, padded, padded, stride, Grid.cellBytes,
+                     alignR8, alignRGBA, gridMiB, gridMiB * 2 + intentMiB))
 
         // The design assumes a 32-wide SIMD group throughout. Assert it rather
         // than trusting it.
