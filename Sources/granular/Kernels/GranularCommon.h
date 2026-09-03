@@ -406,6 +406,17 @@ inline uint gr_travel(uint id) {
     return 1u << (31u - clz(c));            // largest power of two <= c
 }
 
+/// MAY A CELL BURIED INSIDE A BODY OF ITS OWN MATERIAL STILL CROSS THAT BODY
+/// on the way to a void landing spot? Pure table read; no branch on material
+/// id. This is L12's gate in ProposeCommit.metal and the full argument lives
+/// there and in the column's comment in the contract header.
+///
+/// 1 for WATER only among the current ten. It is the difference between a dam
+/// break that slopes and one that dissolves as a rectangle -- and it is NOT
+/// `gr_disp(id) > 16`, which separates today's table correctly by coincidence
+/// and would capture any future material that happens to reach far.
+inline bool gr_interior_mobile(uint m) { return gMaterials[m].interiorMobile != 0; }
+
 // --- reaction table -------------------------------------------------------
 
 //  ROW MATCHING IS ON THE HOT PATH AND IS WRITTEN FOR IT.

@@ -340,28 +340,29 @@ is how the last round of good research ended up mined and unapplied.
 
 ## DEFERRED, with reasoning
 
-**D1 — The pressure-locked interior; bulk collapse is perimeter-speed. Effort: large.**
-Corroborated by all three: the dispersion pass's own KNOWN CRUDENESS
-(`ProposeCommit.metal:396-403` — "*a cell buried inside a body still has no legal move …
-that is why the tank's peak descends over hundreds of steps rather than tens*"), the
-heuristics audit ("*the largest remaining behavioural gap after legibility*", from
-"Bulk collapse is promoted, not simulated", power 4), and the TPT study. L12 unlocks the
-two skins that are affordable; the interior is untouched. **This is the residual of the
-owner's complaint** — the wall is gone but the wedge still descends over hundreds of steps.
-Deferred *only* because it is a subsystem and G2 must first confirm a viewer notices it;
-if G2 says the descent rate is the worst thing on screen, promote it immediately.
-When built, build it as the TPT study prescribes: a coarse (4:1) fixed-point double-buffered
-field, gather-only semi-Lagrangian advance (no atomics, no scatter, no cross-lane
-reduction — the same property our determinism argument already rests on), coupled **out**
-as a **ladder bias only, never as displacement** — it may reweight rung order and above a
-threshold enable the against-gravity rung, but never moves a cell more than one rung and
-never overrides `pc_can_enter`. Sealed vessel safe by construction; conservation untouched.
-**Ships with a pressure view mode in the same commit** (§1). Note the study's correction to
-the received wisdom: TPT liquids generate **no** hydrostatic pressure and do not level via
-pressure; its opt-in water-equalisation mode is developer-described as "very very laggy",
-off by default, and shipped a mass-integrity bug because "*it doesn't do any swap, it just
-moves*". **Do not import that.** Pressure answers a different want — "the scene feels like
-it has a medium in it" — not "water levels".
+**D1 — RESOLVED (PRD_PARITY P1): the locked interior was NOT a pressure problem.**
+Closed. The diagnosis above was right about the symptom — a cell buried inside a body had
+no legal move, so bulk collapse ran at perimeter speed and a dam break's face stayed dead
+vertical (column 31–34 of 86 across all 15 dumped rows at step 400, `spread=106 level=0`)
+— and wrong about the cure. It was never a pressure problem. The gate that excluded the
+interior was L12's `slider = !loaded || onGround`, which admits exactly two one-cell-thick
+skins; `loaded` is true for every row but the top and `onGround` false for every row but
+the bottom, so ~98% of a ~100-row body never entered `pc_disperse` at all. The kernel
+header had already conceded the gate was not needed for soundness. The fix is an authored
+one-bit `interiorMobile` column on `GRMaterial`, set for WATER alone, OR'd into that gate:
+what a hop may CROSS changes, what it may LAND ON (void only, L10) does not, so L8–L11 and
+the seal are untouched. Measured, `--scene tank --size 256`: spread@400 106 → 1,
+level@400 0 → 1, quiesced_at 1299 → 211 with period=1 shimmer=0 kept; step 80 shows a
+monotonic wedge (right edge per row 20, 32, 34, 35, 36, 37, 39, 40, 42, 43, 51, then the
+wall). `pile` repose and `tankoil` spread are bit-identical to before. Powders and gases
+keep the skin gate on purpose: the BCRE two-phase model has a granular medium flowing in a
+thin rolling layer over a static bulk, so perimeter-speed collapse is what sand *should*
+do, and a plume is not a packed body. **The pressure-field design that used to live here
+is still the right shape for a different want** — "the scene feels like it has a medium
+in it": wind, explosions, displacement — and the TPT study's caution stands: TPT liquids
+generate **no** hydrostatic pressure, do not level via pressure, and its opt-in
+equalisation mode is developer-described as "very very laggy" and shipped a mass bug.
+If that want ever arrives, file it as its own item; do not resurrect it under this one.
 
 **D2 — Ballistic particle layer (splash, ejecta, arcs). Effort: large.** PRINCIPLES §11
 and heuristics #12/#23 (power 5). No splash requirement exists yet and the cell format does
@@ -371,14 +372,19 @@ already the perfect acceleration structure), reinsert into the first free cell; 
 because eject/reinsert are matched, deterministic if compacted by a stable index-ordered
 scan. Build last.
 
-**D3 — Transient aeration from L12 sliders, and the chainDepth seam. Effort: small–medium.**
-A slider leaves a one-step hole inside its own body that the straight rung fills next step;
-measured peak ~20% voids inside the tank around step 100, under 5% by step 800, zero at the
-fixed point. Separately, columns taller than `chainDepth=16` do not move their top portion
-on the first step, opening a one-row gap that closes the following step (FINDINGS defect 6)
-— present in every ordinary scene at 2048². Both are one-frame artifacts whose visible
-severity is unknown; both are exactly what G2 exists to rank. Cheap first experiment: raise
-`--chain-depth` and measure whether anything changes.
+**D3 — Transient aeration from L12 sliders, and the chainDepth seam. Effort: small.
+DOWNGRADED after P1.** A slider leaves a one-step hole inside its own body that the
+straight rung fills next step. This was measured at ~20% voids inside the tank around
+step 100 when only the two skins could slide; with WATER interior-mobile the body fills
+solid and reaches its level fixed point at step 211 instead of 1299, so the window in
+which the aeration is visible is about six times shorter. At step 80 in the 256 tank the
+dump shows a single row with three one-to-two-cell gaps in the collapsing toe and none
+elsewhere. Separately, columns taller than `chainDepth=16` do not move their top portion on
+the first step, opening a one-row gap that closes the following step (FINDINGS defect 6) —
+present in every ordinary scene at 2048². Both remain one-frame artifacts whose visible
+severity is unknown; both are still exactly what G2 exists to rank, and the shortened window
+means this is unlikely to be the worst thing on screen. Cheap first experiment, unchanged:
+raise `--chain-depth` and measure whether anything changes.
 
 **D4 — HUD shows no world state; no reaction-graph picture. Effort: small.**
 `WindowMode.swift:389-397` shows seven fields, all engine telemetry, zero world state. No

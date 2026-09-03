@@ -232,6 +232,46 @@ typedef struct {
     /// bad value here degrades rather than corrupting. It is a RATIO against
     /// water, which is the family reference at the architectural maximum.
     GR_U8 travel;
+    /// 1 = THIS MATERIAL'S INTERIOR IS MOBILE. A cell buried inside a body of
+    /// its own kind may still cross that body on the way to a void landing
+    /// spot; it is not restricted to the two one-cell-thick skins (free
+    /// surface, contact layer) that L12 in ProposeCommit.metal admits by
+    /// default.
+    ///
+    /// THIS IS THE COLUMN THAT DECIDES WHETHER A BODY SLUMPS OR DISSOLVES.
+    /// With it 0, only the perimeter of a body can act, so a dam break widens
+    /// and lowers at perimeter speed and its face stays VERTICAL -- nothing
+    /// makes the bottom of the face move faster than the top. With it 1 the
+    /// same dam break shows a monotonic wedge and settles into a level pool.
+    ///
+    /// IT IS A PHYSICS COLUMN, NOT A PERFORMANCE ONE, AND THAT IS WHY IT IS
+    /// AUTHORED PER MATERIAL RATHER THAN THRESHOLDED OFF `ladder`'s dispersion
+    /// class. Powders must keep the skin restriction for a reason that is not
+    /// taste: the BCRE two-phase model of granular media says a granular
+    /// medium really does flow only in a thin rolling layer over a static
+    /// bulk, so perimeter-speed collapse is CORRECT for sand and WRONG for
+    /// water. A threshold over dispersion happens to separate the current ten
+    /// materials the right way and would silently capture any future material
+    /// that merely has a long reach.
+    ///
+    /// SOUNDNESS IS UNAFFECTED, which is the reason this may be a one-bit
+    /// switch at all: widening the gate changes what a hop may CROSS and
+    /// nothing about what it may LAND ON. A hop still lands only on VOID
+    /// (L10), `pc_fit`'s `lo` clamp still proves the landing cell was read as
+    /// void by the walk, `pc_disperse` still breaks on foreign material (L9),
+    /// and `pc_hop_slot` still resolves rungs nearest-first (L8).
+    ///
+    /// COST is paid only by large homogeneous bodies of a material that sets
+    /// it -- see the L12 note in ProposeCommit.metal for the measured numbers.
+    GR_U8 interiorMobile;
+    /// PAD TO A 4-BYTE MULTIPLE. Not cosmetic: `gMaterials` lives in Metal's
+    /// `constant` address space and is indexed by a runtime material id, so a
+    /// row size that is not a multiple of 4 is a MISCOMPILE HAZARD -- observed
+    /// concretely at 13 bytes, where every material read back as static and the
+    /// entire world froze at step 0 with no diagnostic from the compiler.
+    /// GRReaction carries the same padding for the same reason. If you add a
+    /// column, take a byte from here; when you run out, add four more.
+    GR_U8 _pad[3];
 } GRMaterial;
 
 // Tag classes. Keep this list short -- PRINCIPLES §8 budgets design attention

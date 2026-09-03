@@ -293,7 +293,7 @@
 //
 //  Column order is fixed by GRMaterial in the frozen contract header:
 //     density, ladder, rises, displaceable, isVoid, toppleP, lateralP, tags,
-//     r, g, b, _pad
+//     r, g, b, travel, interiorMobile
 //
 //  DENSITY IS A RANK (PRINCIPLES 12). Looked up, sorted, magnitudes discarded.
 //  Source values, kg/m^3, textbook bulk densities at the state each material is
@@ -329,7 +329,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
     {   0 /* rank */, GR_LADDER_STATIC, 0, 1, 1,
           0 /* ratio: never */,   0 /* ratio: never */, 0,
          14,  14,  18,
-          2 /* travel: unread -- static ladder, never enters the scan */ },
+          2 /* travel: unread -- static ladder, never enters the scan */,
+          0 /* interiorMobile: unread -- the void is never a mover */ },
 
 //  ---- 1  STONE -- the halo ring, the floor, and lava's product. ------------
 //  Not displaceable: this is what makes a vessel a vessel (PRD crit. 10).
@@ -339,7 +340,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
     {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0,
           0 /* ratio: never */,   0 /* ratio: never */, 0,
          96,  94,  90,
-          2 /* travel: unread -- static ladder, never enters the scan */ },
+          2 /* travel: unread -- static ladder, never enters the scan */,
+          0 /* interiorMobile: unread -- static ladder, never a mover */ },
 
 //  ---- 2  SAND -- the powder, and the only one. -----------------------------
 //
@@ -443,7 +445,14 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
                  distance 2, so this column can only agree with it. Set
                  explicitly rather than left to gr_travel's floor, so that a
                  future powder with a wider dispersion has to make a decision
-                 here instead of inheriting one. */ },
+                 here instead of inheriting one. */,
+          0 /* interiorMobile: A POWDER MUST STAY 0, AND NOT AS A TASTE CALL.
+                 The BCRE two-phase model of granular media has the medium
+                 flowing in a thin ROLLING LAYER over a static bulk -- so
+                 perimeter-speed collapse is what a real sand pile does, and a
+                 buried grain having no legal move is the model, not a defect.
+                 Setting this to 1 would make a heap behave like a liquid;
+                 the pile's 28.33 deg repose is bit-identical with it at 0. */ },
 
 //  ---- 3  WATER -- the reference liquid, and the reference for lateralP. ----
 //  DOUSING: quenches lava and puts fire out.
@@ -515,7 +524,18 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
                  the table, so it gets the whole window and every other liquid
                  is a ratio below it. Raising it is not a data change -- it
                  would widen the commit-side winner scan for every void cell in
-                 the world. */ },
+                 the world. */,
+          1 /* interiorMobile: THE ONLY 1 IN THIS TABLE, and the column exists
+                 for this row. Without it a tank of water is ~98% frozen --
+                 `loaded` is true for every row but the top and `onGround`
+                 false for every row but the bottom, so exactly two rows of a
+                 ~100-row body are sliders -- and the dam break's right face
+                 is DEAD VERTICAL while a film drains along the floor.
+                 MEASURED, --scene tank --size 256: spread@400 106 -> 1,
+                 level@400 0 -> 1, quiesced_at 1299 -> 211 with period=1
+                 shimmer=0 retained, conservation total_delta=0 every step.
+                 Water is the material whose whole intent is "a liquid that
+                 levels", so it is the material that pays for it. */ },
 
 //  ---- 4  OIL -- lighter than water, so it floats. Flammable. ---------------
 //  AC6 IS A PURE RANK RESULT AND IT PASSES: --scene layers loads oil / water /
@@ -623,7 +643,16 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
                  angle you have to wait seconds to see. Note the shape half is
                  UNCHANGED at dispersion 16 -- oil still settles at 3.58 deg,
                  it just takes visibly longer to get there, which is what
-                 viscosity actually is. */ },
+                 viscosity actually is. */,
+          0 /* interiorMobile: OIL IS DELIBERATELY 0 AND THIS IS THE NON-OBVIOUS
+                 ROW. Oil is a liquid, so the naive reading is that it should
+                 match water. It does not, because oil's whole product identity
+                 is "visibly lags water" -- that is what the `travel` note above
+                 spent a column buying. Interior mobility is the strongest
+                 accelerant in the kernel; giving it to oil would hand back the
+                 lag and make the two liquids read alike again. Held at 0 and
+                 CHECKED: --scene tankoil spread@3000 is 50 either way, bit
+                 identical, so oil's settled shape is untouched by this. */ },
 
 //  ---- 5  LAVA -- denser than water, and by far the most viscous. -----------
 //  BOTH OF THESE WERE `TODO` AND BOTH ARE NOW SETTLED, IN OPPOSITE DIRECTIONS.
@@ -711,7 +740,10 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
                  the slowest speed the ladder can express. Its dispersion of 2
                  already implied this; saying it here makes the viscosity rank
                  water > oil > lava true in the SPEED column as well as in the
-                 shape column, which is the one a viewer reads first. */ },
+                 shape column, which is the one a viewer reads first. */,
+          0 /* interiorMobile: lava is the most viscous thing in the table by
+                 four orders of magnitude. A mobile interior is the opposite
+                 statement. */ },
 
 //  ---- 6  FIRE -- ANCHORED, AND BUDGETED. READ THIS BEFORE CHANGING IT. ----
 //
@@ -781,7 +813,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
         255, 214,  92,
           2 /* travel: 1/32. Fire is ANCHORED and disperses 2; it must stay
                  where its fuel is (see the lifetime note below), and a flame
-                 that could slide 64 cells would leave the fuel it is burning. */ },
+                 that could slide 64 cells would leave the fuel it is burning. */,
+          0 /* interiorMobile: fire is ANCHORED -- same argument as `travel`. */ },
 
 //  ---- 7  SMOKE -- fire's product, and the visible proof fire ran. ---------
 //  A real gas, and now genuinely one: it rises, it disperses, and it fades on a
@@ -819,7 +852,12 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
          64 /* travel: the full window, like water. A gas is less viscous
                  than any liquid, so nothing in the table may out-run it; and
                  smoke is the EVIDENCE that fire ran, so it wants to fill a
-                 room rather than creep across it. */ },
+                 room rather than creep across it. */,
+          0 /* interiorMobile: a gas fills a room by DISPERSING into void, and
+                 a plume is never the packed homogeneous body this column is
+                 about -- so it would buy shape nothing and cost the walk on
+                 every cell of a dense cloud. A dispersion threshold would have
+                 set this to 1 by accident; an authored column says no. */ },
 
 //  ---- 8  STEAM -- lava+water's product, and water's way home. -------------
 //  Condensation is a regB budget (decay row, 96 steps), NOT a contact rule, so
@@ -835,7 +873,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
         255 /* ratio: always -- same */,
         0,
         206, 224, 236,
-         64 /* travel: the full window -- same argument as smoke. */ },
+         64 /* travel: the full window -- same argument as smoke. */,
+          0 /* interiorMobile: 0 -- same argument as smoke. */ },
 
 //  ---- 9  PLANT -- static, flammable, and it grows. ------------------------
 //  Not displaceable, so it is a wall that water cannot wash through -- which is
@@ -849,17 +888,18 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
           0 /* ratio: never */,   0 /* ratio: never */,
         GR_TAG_FLAMMABLE,
          68, 158,  66,
-          2 /* travel: unread -- static ladder, never enters the scan */ },
+          2 /* travel: unread -- static ladder, never enters the scan */,
+          0 /* interiorMobile: unread -- static ladder, never a mover */ },
 
 //  ---- 10..15  UNUSED. Inert, non-void, non-displaceable, untagged, and
 //  ---- magenta so a corrupt material byte is instantly visible on screen.
 //  ---- gr_mat() masks a corrupt byte into this range; it must land here.
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
+    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
 };
 
 // ---------------------------------------------------------------------------

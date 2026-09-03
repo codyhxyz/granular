@@ -352,18 +352,34 @@
 //  WHAT THIS COSTS, MEASURED
 //  ---------------------------------------------------------------------------
 //  --bench --size 2048 --steps 200 --batch 8, alternated against a build of the
-//  same tree with commit 49e8f44's kernel so machine drift cancels, min of four:
+//  tree it is compared with so machine drift cancels, min of four rounds.
 //
-//      scene     49e8f44    this      delta
+//  L12's two skins, measured against commit 49e8f44's kernel:
+//
+//      scene     49e8f44    L12       delta
 //      default   1.4932 ms  1.4471 ms  -3%    691 steps/s
 //      soup      4.0859 ms  4.4037 ms  +8%    227 steps/s
 //
-//  The soup cost is L12 and is two things: the commit-side class-5 prune had to
+//  That soup cost is L12 and is two things: the commit-side class-5 prune had to
 //  weaken from "the neighbour is VOID" to "the neighbour is not STATIC", because
 //  a slider's path is matter; and contact-layer cells now walk their own material.
-//  PRD criterion 11 asks for 60 steps/s at 2048^2 and the worst scene in the
-//  repository delivers 227. `default` is slightly FASTER because the scan now
-//  stops at the first deep lip instead of running the old 256-cell look.
+//  `default` is slightly FASTER because the scan now stops at the first deep lip
+//  instead of running the old 256-cell look.
+//
+//  `interiorMobile` (WATER may walk its own interior), measured against the
+//  commit immediately before it, same protocol, same machine:
+//
+//      scene     before     this       delta
+//      default   1.2820 ms  2.0659 ms  +61%   780 -> 484 steps/s
+//      soup      3.8331 ms  3.8532 ms  +0.5%  261 -> 259 steps/s
+//      tank      1.1065 ms  1.2009 ms  +9%    904 -> 833 steps/s
+//
+//  The cost lands where the water is and NOT where occupancy is: `default` pays
+//  the most because its water bodies are large and homogeneous, so every interior
+//  cell now runs a walk that used to be skipped; `soup` at 92% occupancy is
+//  nearly free because an interior walk there breaks on foreign material almost
+//  at once. PRD criterion 11 asks for 60 steps/s at 2048^2 and the worst scene in
+//  the repository delivers 259, a 4.3x margin.
 //
 //  ---------------------------------------------------------------------------
 //  THINGS A FUTURE EDIT MUST NOT BREAK
@@ -412,26 +428,53 @@
 //  ---------------------------------------------------------------------------
 //  KNOWN CRUDENESS, AND ONE THING THAT IS NOT FIXABLE HERE
 //  ---------------------------------------------------------------------------
-//  * THE LATERAL CHAIN IS STILL FORBIDDEN AND ALWAYS WILL BE under this scheme.
+//  * THE LATERAL CHAIN IS FORBIDDEN UNDER THIS SCHEME AS IT STANDS, AND THAT IS
+//    A CLOSED QUESTION RATHER THAN A THEOREM. This entry used to say "AND ALWAYS
+//    WILL BE"; the "always" is over-strong and is corrected here. What is true:
 //    L3 depends on the chained code being scanned FIRST and being UNIQUE at its
-//    destination, which is true only of direction 0. Laterals live in classes 4
-//    and 5, are scanned last, and can lose -- so a lateral "provably vacating"
-//    claim would sometimes be false, and MASS WOULD BE DUPLICATED. Neither the
-//    hop nor L12's sliding layer is that: both enter VOID, so they claim only
-//    that nobody ARRIVES, never that somebody LEAVES.
-//  * THE PRESSURE-LOCKED INTERIOR IS STILL LOCKED. L12 unlocks two one-cell-thick
-//    skins because those are the two that are affordable; a cell buried inside a
-//    body still has no legal move. That is why the tank's peak descends over
-//    hundreds of steps rather than tens: real hydrostatics would move interior
-//    cells too. Doing it would mean every cell of a large pool walking up to 64
-//    of its own neighbours twice per step, which was measured to be the wrong
-//    trade; if somebody ever needs it, the honest shape is a separate coarse
-//    pressure field, not a longer walk in this kernel.
+//    destination. UNIQUENESS holds for every direction -- it is a property of the
+//    code encoding, not of direction 0. Only the FIRST-SCAN PRIVILEGE is special
+//    to direction 0, and that is a scheduling choice: it could be rotated per
+//    sub-step as a pure function of u.stepLo without losing determinism. So the
+//    obstruction is a contract change to the intent kinds, not an impossibility.
+//    DO NOT BUILD IT ANYWAY, and the reason is physics rather than plumbing:
+//    worked out concretely, a lateral chain translates a packed block sideways
+//    at a UNIFORM RATE PER ROW, which leaves the face exactly as VERTICAL as it
+//    found it. It costs most of the vertical chain's throughput and fixes
+//    nothing the owner complained about. The thing that actually slopes a face
+//    is interior mobility, and that shipped -- see `interiorMobile` below.
+//    As it stands today: laterals live in classes 4 and 5, are scanned last, and
+//    can lose, so a lateral "provably vacating" claim would sometimes be false
+//    and MASS WOULD BE DUPLICATED. Neither the hop nor L12's sliding layer is
+//    that: both enter VOID, so they claim only that nobody ARRIVES, never that
+//    somebody LEAVES.
+//  * THE PRESSURE-LOCKED INTERIOR IS UNLOCKED FOR MATERIALS THAT AUTHOR IT, and
+//    still locked for everything else. This entry used to end "which was measured
+//    to be the wrong trade"; THAT CLAIM IS FALSE AND IS RETRACTED -- it is not
+//    reproducible. The trade was measured properly (numbers under WHAT THIS
+//    COSTS, above) and it is 259 steps/s on the worst scene in the repository
+//    against PRD criterion 11's requirement of 60. Note also that the cost is
+//    NOT where the old note predicted: `soup` at 92% occupancy is nearly free,
+//    because an interior walk there breaks on foreign material almost at once;
+//    `default` pays the most, because its water bodies are large and
+//    homogeneous. The gate is now `!loaded || onGround || gr_interior_mobile(id)`
+//    and the third term is an authored one-bit column, set for WATER alone.
+//    A POWDER STAYS LOCKED ON PURPOSE (BCRE two-phase: a granular medium really
+//    does flow in a thin rolling layer over a static bulk), and so does a gas,
+//    whose shape comes from dispersing into void rather than from a packed body.
+//    If somebody later wants "the scene feels like it has a medium in it" --
+//    wind, explosions, displacement -- that is a coarse pressure field and a
+//    DIFFERENT WANT. It is not what makes a body of liquid slump, and TPT itself
+//    is the evidence: its liquids generate no hydrostatic pressure and do not
+//    level via pressure.
 //  * A SLIDER LEAVES A ONE-STEP HOLE inside its own body, which the straight rung
 //    fills on the next step. At 120 sub-steps/s it is a single frame and nobody
 //    has reported seeing it; at low frame rates a dam break will look slightly
-//    aerated while it is collapsing (measured peak: about 20% voids inside the
-//    tank's body around step 100, down to under 5% by step 800).
+//    aerated while it is collapsing. This was measured at ~20% voids inside the
+//    tank's body around step 100 when only the two skins could slide; with WATER
+//    now interior-mobile the tank fills to a solid body and reaches its level
+//    fixed point at step 211 instead of 1299, so the window it is visible in is
+//    six times shorter.
 //  * A hop crosses cells that another mover may be entering the same step, so at
 //    a high frame rate a fast liquid front can read as "passing through" a single
 //    stray grain. It is one cell wide and one step long and it conserves exactly.
@@ -881,15 +924,46 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
             // are, both laterals are, and equal density forbids every swap. It
             // has no move AT ALL, which is why a body of liquid is rigid and only
             // its skin can act. Two skins are not rigid, and they are the two a
-            // real liquid flows in:
+            // granular medium flows in:
             //     the FREE SURFACE -- nothing along -gravity, and
             //     the CONTACT LAYER -- resting on ground that is not its own kind.
-            // Only these may cross their own material on the way to a landing
-            // spot. That restriction is not a taste call, it is what makes the
-            // mechanism affordable: both sets are O(perimeter), never O(area), so
-            // the walk is paid by a one-cell-thick subset of the world.
+            // These may always cross their own material on the way to a landing
+            // spot, and they are cheap: both sets are O(perimeter), never O(area),
+            // so the walk is paid by a one-cell-thick subset of the world.
+            //
+            // AND THE INTERIOR, FOR A MATERIAL THAT AUTHORS IT. Two skins are the
+            // right answer for a POWDER and the wrong one for a LIQUID, and the
+            // difference is physics rather than budget: the BCRE two-phase model
+            // of granular media has a powder flowing in a thin rolling layer over
+            // a static bulk, so perimeter-speed collapse IS a sand pile -- while
+            // for water it is the defect the owner reported. With the skins alone,
+            // `loaded` is true for every row of a tank but the top and `onGround`
+            // false for every row but the bottom, so exactly TWO rows of a
+            // ~100-row body are sliders, ~98% of the interior never enters
+            // pc_disperse at all, and the dam break's right face stays DEAD
+            // VERTICAL: nothing makes the bottom of the face move faster than the
+            // top. `interiorMobile` is the authored one-bit column that says which
+            // materials are the second kind. It is 1 for WATER alone today.
+            //
+            // WHY THIS IS SOUND, restated because widening a gate looks alarming:
+            // it changes what a hop may CROSS and NOTHING about what it may LAND
+            // ON. A hop still lands only on VOID (L10), so it claims only that
+            // nobody arrives, never that somebody leaves; pc_fit's `lo` clamp
+            // still requires the landing rung to lie in a void run the walk read
+            // itself; pc_disperse's `mt != myId -> break` still stops dead at
+            // foreign material, so L9 containment is untouched; and pc_hop_slot
+            // still scans rungs nearest-first, so L8 uniqueness does not care how
+            // many cells are eligible to propose.
+            //
+            // WHY IT IS NOT A DISPERSION THRESHOLD. `gr_disp(id) > 16` selects
+            // exactly WATER, SMOKE and STEAM out of the current table, which is
+            // close enough to look principled and is a coincidence: it would
+            // capture any future material that merely reaches far, and it gives
+            // the two gases a walk that buys their shape nothing (a plume is not
+            // a packed homogeneous body). PRINCIPLES 2 wants a column; PRINCIPLES
+            // 12 wants a rank, not a guess. This is the column.
             const bool onGround = !pc_passable(den, rises, mV) && (mV != id);
-            const bool slider   = !loaded || onGround;
+            const bool slider   = !loaded || onGround || gr_interior_mobile(id);
 
             // ---- distance 1, entirely from registers ----------------------
             // The lateral cell must be ENTERABLE -- the corner-touch guard that
