@@ -489,3 +489,432 @@ Comparison point:
   https://braindump.jethro.dev/posts/gdc_vault_exploring_the_tech_and_design_of_noita/
 
 Deliberately not opened: the TPT GPL source on GitHub, and `~/code/claude/powder-toy-3d`.
+
+---
+
+# ADDENDUM — THE THREE FIELDS, FOR AN IMPLEMENTER
+
+Written 2026-09-03, appended rather than merged so the original argument stays
+readable. Sections 1–7 above establish *what TPT's subsystems are* and *what is
+portable in principle*. This addendum answers the next three questions, which are the
+ones you actually have to answer to write the code: **exactly what data layout, exactly
+what pass structure, exactly where determinism can break, and exactly what it costs on
+this machine.**
+
+Clean-room status unchanged: published prose only (forum threads, the wiki's property
+*semantics*, search-result prose). `Air.cpp` appeared in results again and was again not
+fetched. No per-element numeric constants are recorded here; where a search result
+volunteered one it was discarded.
+
+## A.0 The measured baseline these costings are against
+
+Measured today, this machine, `--bench --size 2048 --steps 200 --batch 8`, release,
+scratch path `.build-fields`. Every cost estimate below is a ratio against these:
+
+| scheme / scene | ms/step | steps/sec | steps per 60 Hz frame |
+|---|---|---|---|
+| propose-commit, `default` | **1.3875** | 720.7 | 12.0 |
+| propose-commit, `default`, `--per-pass` | 1.2885 | 776.1 | propose **0.3880**, commit **0.9085** |
+| propose-commit, `soup` (92% occupancy) | **3.8325** | 260.9 | **4.3** |
+| passthrough (full-grid 4-byte copy) | 0.2800 | 3571 | 59.5 |
+| margolus (bandwidth-bound reference) | 0.0136 | 73751 | 1229 |
+
+Two facts fall out and they govern everything below.
+
+**First: we are not bandwidth-bound and we have room for bytes.** Propose/commit moves
+roughly 62 MB per step at 2048² (propose: read 16.5 MiB grid, write 4.2 MiB intent;
+commit: read both, write 16.5 MiB). At 1.3875 ms that is ~45 GB/s, against a *measured*
+119 GB/s for the passthrough copy on the same geometry. **We run at 2.6× our own memory
+floor and use 38% of the achievable rate.** Adding a field read per cell is cheap.
+Adding a second full-resolution 8-bit plane is affordable. Adding a *branch* is not.
+
+**Second: the budget is `soup`, not `default`.** 4.3 steps per frame is the real
+headroom number, and it is the one a new field eats into. Quote 3.83 ms in any cost
+argument, never 1.39 ms.
+
+## A.1 HEAT
+
+### A.1.1 There are two separate systems and conflating them is the classic error
+
+TPT has **two** thermal systems and they answer different questions.
+
+**Per-particle temperature.** Every particle carries a temperature. It conducts to
+neighbours at a rate given by a per-element conductivity column, and each element has
+high- and low-temperature transition pointers that fire when its own temperature crosses
+a threshold. This is the system that does the visible work.
+
+**Ambient heat.** A *separate, opt-in, off-by-default* coarse field — published
+descriptions put it on 4×4 blocks, one value per block, with particles nudging toward
+their block's value by a small fixed increment each frame and **the transfer rate scaled
+by local pressure**, so heat crawls through vacuum and races through compressed air.
+Forum traffic about it is overwhelmingly feature requests and complaints (it breaks
+saves; players want to clamp it), not descriptions of it working well. It is the same
+shape of thing as the water-equalisation mode: bolted on, off by default, contentious.
+
+**The lesson is the same one §1 taught about pressure.** The thing that makes TPT feel
+thermal is the *per-particle* temperature, not the ambient field. If you build the coarse
+field expecting a thermal picture, you will get a *regional* one — "this room is hot" —
+and you will not get the effect you were imagining.
+
+### A.1.2 What a viewer sees, concretely
+
+A per-cell temperature buys exactly two things a pointer graph structurally cannot, and
+both are worth naming precisely because everything else on the list we already have:
+
+- **A GRADIENT.** A steel bar with one end in lava glows from the dipped end outward,
+  and the glow *front travels along the bar* over seconds. With a pointer graph the bar
+  either melts on contact or does not; there is no in-between state to render.
+- **A DISTANCE.** "How far from the fire" becomes a visible variable. Ice grows outward
+  from a cold source and the front *stalls* at the radius where influx balances loss —
+  a stable, legible, non-trivial shape that no contact rule produces. Water near lava
+  steams, water three cells further does not, and the boundary between them moves.
+
+Also, but obtainable more cheaply elsewhere: water boils only where it touches lava (so
+a lava/water contact makes a *sustained* plume rather than an instantaneous total
+conversion — we already approximate this with a reaction probability); fire dying out at
+distance (our `regB` decay row already does this by time rather than by distance); a
+**heat display mode**, which is a second complete picture of the world — TPT ships
+eleven display modes and two of them are thermal.
+
+### A.1.3 Coupling, both directions
+
+- particle → particle: conduction to the 4- or 8-neighbourhood, rate = per-element
+  conductivity. This is the whole gradient mechanism.
+- particle → air: the per-element **"hot air"** column, which is *how much this particle
+  raises the pressure*. This is worth underlining — **in TPT, heat is the primary
+  pressure source.** Fire making an explosion is not a special case; it is this column
+  feeding the air field, which then buoyantly rises and advects.
+- air → particle: ambient heat, opt-in, per A.1.1.
+- temperature → material: the high/low transition pointers. This is the only output that
+  changes matter, and therefore the only one that owes a conservation clause.
+
+### A.1.4 Is it portable? Two answers, and only one of them is the one you want
+
+**Coarse (4:1 or 8:1) ambient heat: portable, nearly free, and mostly useless to us.**
+It rides as a third channel on the air field of A.2 for a few hundred KB and one extra
+fixed-point add per coarse cell. But a 4:1 field cannot resolve a one-cell conduction
+front, so it does not buy the gradient or the distance — the only two things on the list.
+It buys "the room is hot", and we have no gameplay that reads regional temperature. §4.6
+above rejected it; that rejection stands and this addendum sharpens the reason: **it is
+not a cheap version of per-cell heat, it is a different feature.**
+
+**Per-cell temperature: portable, but there is no free byte, and that is the decision.**
+The original §4 costing assumed `regB` was spare. It is not, and has not been since the
+decay rows shipped — `regB` is a live saturating age driving FIRE→SMOKE, STEAM→WATER and
+SMOKE→EMPTY, and `GranularShaderTypes.h` now says so. The cell is fully spoken for:
+
+```
+byte 0 material | byte 1 regA (colour + probability decorrelator)
+byte 2 regB (LIVE: decay age) | byte 3 flags (bit 0 FLOW, bits 1-3 MOMENTUM, bits 4-7 free)
+```
+
+Four free bits in `flags`, and A.3 wants them. So a temperature needs new storage, and
+there are exactly three options:
+
+1. **A second parallel 8-bit plane.** 4.2 MiB at 2048². Costs one extra gather in
+   propose, one extra gather + one write in commit: ~+25% traffic on a kernel using 38%
+   of achievable bandwidth. *This is the cheapest option and it is the one to take if
+   heat is ever built.* It also keeps the 32-bit cell, the rgba8Uint view, and every
+   existing conservation lemma textually unchanged.
+2. **Widen the cell to 64 bits.** Doubles grid traffic; the measured passthrough floor
+   goes 0.28 → ~0.56 ms, and propose/commit plausibly to ~1.7–2.0 ms default. Survivable
+   but it touches every buffer, every view, and the whole determinism argument's
+   phrasing. Not worth it for one byte.
+3. **Steal `regA`.** Do not. It is the decorrelator for every probability roll in the
+   engine; removing it correlates adjacent grains' rolls and the pile flanks crystallise.
+
+**8 bits is enough resolution.** Temperature is read only through comparison against
+transition thresholds and through a colour ramp. It is an ordinal (PRINCIPLES §12), and
+256 levels over the range that matters is finer than the eye resolves on a ramp.
+
+### A.1.5 Determinism and conservation risk
+
+**The solve is the safe part.** A diffusion stencil is *natively* gather-only:
+`T'[c] = f(T_t[c], T_t[neighbours])`, reading an immutable previous plane, writing a
+different one. No atomics, no scatter, no cross-lane reduction. Use fixed-point integers,
+not floats — integer addition is associative, so no reordering, threadgroup shape, or
+driver-level instruction contraction can change a bit. (This is a real hazard, not a
+style rule: FINDINGS lists cross-device determinism as unproven, and the most likely way
+to break it is a compiler contracting `a*b+c` into an `fma` differently across driver
+versions. There is no float in either kernel today. Keep it that way.)
+
+**The coupling is the dangerous part, and it has one specific failure mode.**
+A temperature-driven transition must be evaluated from the **immutable time-t
+temperature**, exactly as the momentum bits are read from the source cell's time-t state,
+or the mover's thread and the destination's thread disagree and L1 breaks.
+
+**And the conservation hazard is a symmetric-transition one that `total_delta` will not
+catch.** Consider water↔ice at a boundary where both the freeze and the melt thresholds
+are satisfiable in the same step on opposite sides. One cell creates ice, another destroys
+it, and the total delta is zero while the per-material min/max moved. **This is exactly
+the case the brief's STRONG test exists for.** Any heat build must run
+`min==max across every step` per material, not `total_delta`, and must run it on a scene
+containing a phase boundary — none of the current scenes has a *thermal* boundary, so a
+new verify scene is part of the cost.
+
+**The honest argument against heat, which is strong.** PRINCIPLES §9 rejected the heat
+field and its substitute *shipped and works*: the decay rows plus the tag reaction table
+already deliver fire→smoke, steam→water, lava melting flammables, water dousing. Heat
+adds a gradient and a distance. That is real, but it is one new field, one new plane, one
+new verify scene, a new display mode, and a new class of conservation hazard, in exchange
+for two visual properties. **It is the lowest value-per-risk of the three.**
+
+## A.2 PRESSURE / AIR — the implementation §4.3 stops short of
+
+§4.3 above establishes the shape. This is the part you cannot write code from §4.3 alone,
+including the one cost item everybody forgets.
+
+### A.2.1 Data layout, concretely
+
+At 2048² interior, a 4:1 linear coarse grid is **512²  = 262 144 coarse cells**.
+
+```
+pressure   int16, Q8 fixed point   2 bytes
+velocity   int16 x 2, Q8           4 bytes
+(spare)                            2 bytes   -> 8 bytes/cell, power of two
+```
+
+512² × 8 B = **2.1 MB**, double-buffered **4.2 MB**, against a currently measured
+`resident_mib=37.13`. **+11% resident memory.** Fixed-point, no floats, mirroring the
+cell grid's rule and for the same reason.
+
+### A.2.2 The advance, as three gather-only stages in one kernel
+
+One dispatch, one thread per coarse cell, reads buffer A, writes buffer B. 262 144
+threads is ~6% of the movement pass's thread count and lands near the dispatch floor.
+
+1. **Semi-Lagrangian advect.** Backtrace from the cell centre by `-v·dt` and sample the
+   previous field. **Clamp the backtrace to ±1 coarse cell.** That clamp is not a
+   stability hack, it is three things at once: it bounds the read footprint to a 3×3
+   neighbourhood (cache-friendly, statically known), it enforces CFL, and it *is* the
+   "one coarse cell per step" propagation speed that §3 identifies as the entire product
+   feature — 4× the pixel-space information speed of the CA.
+2. **One Jacobi-style divergence relaxation.** `p' = p + k·(inflow from neighbours)`.
+   **One sweep, not a solve to convergence.** Be honest in the header about what this is:
+   it is not incompressible flow, it is a locally-relaxed scalar with a wave-ish
+   character. That is sufficient, because the product is *disturbance*, not accuracy.
+3. **`v' = v − k·grad(p)`, then damp.** Damping is what stops a sealed vessel ringing
+   forever.
+
+**Do the bilinear sample by hand in fixed point. Do not use a hardware sampler.** Sampler
+interpolation precision is implementation-defined and is a cross-device determinism
+hazard of exactly the kind FINDINGS flags as unproven.
+
+### A.2.3 The cost item everybody forgets: the two reductions
+
+Both the *obstruction map* (walls block air; that is what makes a vessel hold pressure
+and a nozzle a nozzle) and the *displacement-divergence source* (§4.3's "matter piling in
+raises pressure") are per-coarse-cell summaries of 16 fine cells. **That looks like a
+scatter and it is not one.** Run each as a gather: **one thread per coarse cell, reading
+its own 16 fine cells in a fixed index order, summing in integers.** Fixed order + integer
+addition = bit-exact, no atomics, no cross-lane op. It is a gather with a 16-wide fan-in,
+which is precisely the shape our determinism argument already permits.
+
+Two consequences:
+
+- **The divergence source can be recomputed from the intent buffer**, which is still live
+  between propose and commit and is a pure function of `src`. So the field can be sourced
+  without commit having to *write* anything new — no new output, no ownership question.
+  This is the key structural insight and §4.3 does not have it.
+- **This is the real cost.** Both reductions together read the full grid once more:
+  ~16.5 MiB, which at the measured passthrough rate is **~0.14 ms**. That single item is
+  larger than the entire field advance. Fold the two reductions into one pass.
+
+### A.2.4 Ordering, which is a determinism constraint not a scheduling preference
+
+The field advance is a **separate dispatch, strictly after commit and strictly before the
+next step's propose**, in the same serial encoder. It must never be interleaved with
+either movement pass. Propose and commit both read the field, and they must read the
+*identical* immutable snapshot, because both evaluate the rung ordering and L1 requires
+they agree. A field that changed between them is an L1 violation with no other symptom
+than an eventual mass discrepancy.
+
+### A.2.5 Coupling out: bias only, and it is the same shape as a thing that already ships
+
+Quantise the local pressure gradient to a **sign per axis with a deadband** — a couple of
+bits, not a magnitude. Then feed it into the rung ordering *exactly where `GR_F_MOM`
+already feeds in*: it reorders what a mover tries first, and above a threshold it may
+*enable* the against-gravity rung so a liquid squirts upward out of a pipe when something
+detonates below it.
+
+It never adds displacement. It never overrides `pc_can_enter`. **Containment lives in
+`can_enter`, not in the ladder**, so the sealed vessel is safe by construction, and
+reordering rungs changes *which* permutation you get, not *whether* it is one, so
+conservation is untouched. The precedent matters: the momentum bits (`GR_F_MOM_SHIFT`,
+bits 1–3) already ship on exactly this argument, and the header already states it.
+
+### A.2.6 What a viewer sees — and what they do not
+
+Sees:
+- **An explosion throws sand across the room**, and the sand nearest the blast leaves
+  first and fastest.
+- **A falling stream of sand drags a visible draught**, so smoke beside a sand pour bends
+  toward it. This comes from displacement divergence and costs no new material column.
+- **Smoke curls around a corner** instead of diffusing symmetrically through it.
+- **A sealed vessel holds pressure**; puncturing it produces a jet that persists.
+- **A steam burst shoves the water that made it**, so lava-into-water is a shove, not a
+  colour change.
+- **Far-side reaction.** Something happens here and matter over there moves *now*. There
+  is no local rule that substitutes for this. It is the whole point.
+
+Does **not** see: **water levelling.** Restated because it is the single most common
+false expectation about this subsystem and §1 above documents the evidence. TPT liquids
+generate no hydrostatic pressure at all, and levelling comes from dispersion (which we
+already have) or from an opt-in mode its own developers call "very very laggy" and which
+shipped a mass-integrity bug by moving without swapping. **Do not import it.** The
+brief's blocker — a body of liquid not slumping — is an *interior mobility* problem and
+pressure does not touch it.
+
+### A.2.7 Cost
+
+Arithmetic against A.0's measured numbers, **not a benchmark**:
+
+| item | estimate | basis |
+|---|---|---|
+| field advance dispatch | ~0.01 ms | 262k threads, near the dispatch floor |
+| obstruction + divergence reduction | **~0.14 ms** | one full-grid read at the measured 119 GB/s |
+| bias read in propose and commit | ~0.02 ms | 2.1 MB buffer, 16 cells share a texel, L2-resident |
+| extra ALU in the ladder ordering | unknown, dominant risk | commit is already 0.909 ms of 1.29 ms |
+| **total** | **~+0.2 ms** | +14% on `default`, **+5% on `soup`** |
+
+Which leaves `soup` at roughly 4.0 ms and ~4.1 steps/frame. Affordable. **Do not trust
+this table; measure it, and measure `soup`, not `default`.**
+
+## A.3 PER-PARTICLE VELOCITY
+
+### A.3.1 What TPT actually carries
+
+Continuous `vx, vy` per particle, integrated each frame with a per-element **gravity**
+column (negative floats), multiplied each frame by a per-element **loss** (a damping /
+terminal-velocity knob: 1 = no loss), multiplied by a per-element **collision** on impact
+(the restitution / bounce knob), and *swept* along the path so a fast particle cannot
+tunnel. Plus the two air couplings — **advection** (how strongly moving air accelerates
+this particle; 0 for solids) and **air drag** (how much air this particle generates in its
+direction of travel) — and a per-element **diffusion** wiggle for gases. Those are the
+published *semantics* of the property columns; no values are recorded here.
+
+Note what that list implies: **velocity is the substrate the air field couples to.**
+Advection accelerates a velocity. If you have no velocity, "air pushes the particle" has
+nowhere to land except as a ladder bias — which is exactly what A.2.5 does, and it is why
+that bias is a *substitute*, not a *port*.
+
+### A.3.2 What a viewer sees
+
+Splash (droplets arcing off an impact). Slosh (a body of liquid rocking, which needs
+momentum *stored across frames* — a CA has nowhere to put it). Ballistic arcs. Ricochet
+off a hard floor. Spray. A jet that stays a jet. Terminal velocity that differs per
+material, so honey creeps while water runs. Visible *acceleration* over the first dozen
+rows of a fall instead of flat one-cell-per-step from frame one.
+
+### A.3.3 Portability: split it into three pieces, because they have three different answers
+
+The unique value of velocity is **moving more than one cell per step**, and that is
+precisely what PRINCIPLES §11's real invariant forbids: a move must land on a cell that
+was void at the start of the step or transpose with a displaceable occupant, resolved by
+a strict total order over immutable inputs, yielding a bijection. Ballistic motion is not
+expressible as that permutation. So the field as such is **not portable** — and §5 above
+is right. But it decomposes:
+
+**(a) Direction memory. ALREADY SHIPPED.** `flags` bits 1–3, `GR_F_MOM_SHIFT`, values =
+rung indices plus `GR_M_HOP`, with `GR_M_NONE == 0 == rung V` so a zero-initialised cell
+is already correct. §6's recommendation #1 has landed. This is the largest fraction of
+what velocity *looks like* — streams stay streams, a jet hitting a wall runs along it —
+for two bits and no new field.
+
+**(b) Magnitude BELOW one cell per step. Portable, cheap, and the `regB` blocker
+dissolves.** §4.1 above deferred this on "decide the `regB` contention question first."
+The answer is: **don't contend — use `flags` bits 4–7.** Four bits is a 16-level
+fixed-point accumulator: add the material's speed increment each step, take a rung only
+when it overflows a unit, and on a blocked move retain a fraction (that is the
+restitution column, §4.4, for free). Sixteen levels is enough for honey-vs-water and for
+acceleration legible over ~8 rows. It leaves `regB` entirely to the decay ages, which is
+where the engine already put it.
+
+This costs one add, one compare, one mask in propose. It cannot give *faster* than one
+cell per step, which is the correct half to take.
+
+**(c) Magnitude ABOVE one cell per step. Not portable; eject.** The ballistic particle
+layer, §5 and GAPS D2. Fixed-capacity buffer beside the CA, cells eject on a threshold,
+swept collision against the occupancy grid (our grid is already the ideal acceleration
+structure), reinsert into the first free cell; conserving because eject and reinsert are
+matched, deterministic if compacted by a stable index-ordered scan. **Build last.**
+
+### A.3.4 Risks of (b), stated precisely
+
+**Determinism: none new**, and for a reason already written down. The accumulator is
+per-cell immutable state read from the source cell at time t — the same class as
+`GR_F_MOM`, governed by the same paragraph in `GranularShaderTypes.h`. Two hazards to
+respect: it must ride the `pc_age` exactly-once transport path (L7) like `regB` does, and
+an **authored** cell must have a defined value — zero, which is correct by the same
+argument `GR_M_NONE == 0` rests on.
+
+**Conservation: none.** A cell that does not move proposes nothing, and proposing nothing
+is already a legal state of every cell in the world.
+
+**But there is one real interaction, and it is visual.** L3's chain-through argument —
+"the cell directly above `d` holds `gr_intent(0, GR_K_FREE)`, therefore `d` provably
+vacates" — assumes the cell above *proposes*. A speed-gated cell that has not yet
+accumulated its unit does not propose, so the chain breaks at that cell and a falling
+column shears one row. That is not a conservation bug (nothing is claimed to vacate that
+does not), it is the `chainDepth` seam (FINDINGS defect 6, GAPS D3) generalised to every
+column. **The mitigation is to gate the accumulator on the ladder rungs but let the
+straight-down rung of a chained column stay ungated**, or to accept the shear and measure
+whether it reads as texture. Either way, decide it deliberately: an agent who adds the
+accumulator without reading L3 will produce a striping artifact and not know why.
+
+## A.4 RANKING — visible quality per unit risk
+
+| rank | field | visible quality | risk | note |
+|---|---|---|---|---|
+| 1 | **Velocity, piece (b)** | high | very low | Piece (a) already shipped. What remains is 4 flag bits and ~3 instructions. Buys acceleration, terminal velocity, per-material viscosity, and makes restitution expressible. One known artifact (A.3.4), understood in advance. |
+| 2 | **Pressure / air** | highest ceiling | moderate | The only one of the three that provides a *fast global channel*; nothing local substitutes. Gather-only throughout, so no determinism disqualifier. Real costs: the 16:1 reduction (~0.14 ms) and a mandatory view mode. Does **not** fix bulk collapse and does **not** level water. |
+| 3 | **Heat** | moderate | highest | Needs a byte we do not have (a second full-res plane, ~+25% traffic). Its two unique wins — gradient, distance — are real but narrow. §9's pointer graph already ships the rest. Introduces a symmetric create-and-destroy conservation hazard that `total_delta` cannot see. |
+
+### Which single one would I build first
+
+**The coarse air/pressure field — with one loud caveat about sequencing.**
+
+Among things called *fields*, it is the only real candidate. Velocity's affordable half is
+already shipped and its remaining affordable piece is a four-bit accumulator, not a field
+— build it, but build it as an afternoon's patch, not as the answer to this question.
+Velocity's unaffordable half is a particle layer, and a particle layer with no splash
+requirement in front of it is speculative work. Heat's cheap version does not buy the
+thing heat is for, and its real version wants a plane plus a new conservation instrument.
+
+The air field is the one that buys something **no local rule can supply**: a channel that
+propagates at 4× the CA's information speed, everywhere at once, so that one part of the
+scene visibly reacts to another part *now*. Every "the world feels like it has a medium in
+it" behaviour — explosions throwing matter, jets, wakes, smoke bending around a pour —
+hangs off it, and none of them is approximable by extending the ladder. It is gather-only
+end to end, so it clears the determinism bar by construction rather than by argument, and
+it couples out through a mechanism (`GR_F_MOM`-style rung bias) that already ships and
+whose safety argument is already written into the kernel header.
+
+**The caveat: this is not the next thing to build.** The brief's blocker — a body of
+liquid not slumping, with a vertical face at column ~31/~38 — is an **interior mobility**
+problem. L12 unlocked the two O(perimeter) skins; the O(area) interior is still frozen,
+and that is GAPS D1. Pressure does not fix it, and the strongest single correction in this
+whole document is that reaching for a pressure field to fix bulk collapse is reaching for
+the wrong subsystem. Fix interior mobility first. Then build the air field, and ship the
+pressure view mode in the same commit, because PRINCIPLES §1 makes a field whose effects
+are real and whose state is invisible a *negative*-value feature — and TPT, which ships
+eleven display modes with two of them thermal and one of them pressure, evidently agrees.
+
+## A.5 Additional sources for this addendum
+
+Published prose only. Property *semantics* (advection, air drag, air loss, hot air,
+collision, loss, gravity, diffusion) were taken from search-result prose quoting the
+wiki's Element Properties page; the page itself is now behind a bot wall. Numeric
+per-element values that appeared in that prose were deliberately not recorded.
+
+- Ambient Heat control / "Realism" — https://powdertoy.co.uk/Discussions/Thread/View.html?PageNum=0&Thread=18186
+- Ambient heat simulation — https://powdertoy.co.uk/Discussions/Thread/View.html?Thread=8381&PageNum=0
+- Air Heat — https://powdertoy.co.uk/Discussions/Thread/View.html?Thread=14337&PageNum=0
+- Pressure and velocity algorithms? — https://powdertoy.co.uk/Discussions/Thread/View.html?Thread=18403
+- Air & pressure — https://powdertoy.co.uk/Discussions/Thread/View.html?Thread=21388&PageNum=0
+- New View Mode - Particle Velocity — https://powdertoy.co.uk/Discussions/Thread/View.html?Thread=24171
+- Can someone explain the new display modes? — https://powdertoy.co.uk/Discussions/Thread/View.html?Thread=11648&PageNum=0
+- Need to know alterable properties — https://powdertoy.co.uk/Discussions/Thread/View.html?Thread=11946&PageNum=0
+
+Still deliberately not opened: the TPT GPL source (`Air.cpp` appeared in results twice and
+was not fetched), and `~/code/claude/powder-toy-3d`.
