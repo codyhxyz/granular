@@ -32,6 +32,18 @@
 #  updates the band here IN THE SAME COMMIT as the value in Materials.h. That
 #  edit is the sanction the old arrangement was missing.
 #
+#  AND ONE ASSERTION ON THE PATH, NOT THE ENDPOINT (PRD_PARITY item 2). Every
+#  band above looks at a fixed point, and a body of water that stood as a
+#  RECTANGLE for 400 steps and then levelled by step 1299 passed all of them --
+#  spread, level, quiesced, shimmer, quiesced_at -- while the owner was looking
+#  at a blue brick dissolving. The SLOPE section samples the tank at step 80 and
+#  asserts the face is a WEDGE. It was written first as a positive control and
+#  watched FAIL on the ad1935f kernel before it was believed; the transcript is
+#  in the commit that added it, and the live control is the tankoil row below
+#  it: same basin, same volume, same seed, a material whose interior is NOT
+#  mobile, which must NOT wedge. If both rows ever pass with the same number,
+#  the instrument has stopped measuring.
+#
 #  usage:  ./scenes-regress.sh [binary] [size] [steps]
 #  exit:   0 = every invariant held, 1 = something regressed
 #
@@ -141,11 +153,48 @@ b=$(echo "$o" | grep 'QUIESCE field=bytehash')
 band "tank bytehash quiesced"    "$(val "$b" quiesced)"  1 1
 band "tank bytehash shimmer"     "$(val "$b" shimmer)"   0 0
 
+# quiesced_at was 1299 on ad1935f and is 211 since interior mobility (P1,
+# 08532b9). The band was [1..2500], which the 6x-slower kernel passed; it is
+# now [1..700], which the old kernel FAILS (1299) and a 3x regression (633)
+# would just reach. Re-baselined by PRD_PARITY item 2.
 echo "[tank 256, 3000 steps]   PRD 5 -- fixed point, and it is a BYTE one"
 o=$(run tank 256 3000 1)
 b=$(echo "$o" | grep 'QUIESCE field=bytehash')
-band "tank256 quiesced_at"       "$(val "$b" quiesced_at)" 1 2500
+band "tank256 quiesced_at"       "$(val "$b" quiesced_at)" 1 700
 band "tank256 spread"            "$(val "$o" spread)"      0 1
+
+# ---- PRD_PARITY item 2: the SHAPE of the collapse, mid-transient -----------
+# SLOPE cuts the wet span of the basin into 8 row bands and reports the median
+# fill width of each, top to bottom. `wedge` is bottom minus top, in cells;
+# `nondecreasing` is 1 when no band is narrower than the one above it by more
+# than the tolerance.
+#
+# Measured at step 80, seed 7, size 256 (basin 244 wide, load 81 wide), with
+# the ad1935f kernel rebuilt against this instrument:
+#
+#     kernel               width[8 bands, top..bottom]          wedge  nondec
+#     ad1935f (wall)       [83,81,85,84,86,87,87,86]              3     0
+#     08532b9 (P1, wedge)  [51,85,94,97,104,113,141,244]        193     1
+#     oil, either kernel   [68,76,78,80,85,85,86,88]             20     1
+#
+# `wedge` is the discriminator. The water band's floor of 60 is a quarter of
+# the basin: the old kernel's 3 is twenty times under it, P1's 193 is three
+# times over, and the oil control's ceiling is the same 60, so the two liquids
+# are separated by construction -- a tuning that makes oil wedge at 80 (say,
+# setting its interiorMobile column) must move that ceiling in the same
+# commit. `nondecreasing` is NECESSARY, NOT SUFFICIENT: a wall is a constant
+# profile and a constant profile is non-decreasing. The old kernel happens to
+# read 0 on it only because its ragged face dips 2 cells between the top two
+# bands (83 -> 81 at tol=1); at tol=2 it would read 1. Do not promote that row
+# to the discriminator.
+echo "[tank 256, 80 steps]     PRD_PARITY 2 -- the face is a wedge, not a wall"
+o=$(run tank 256 80 80)
+sl=$(echo "$o" | grep '^SLOPE')
+band "tank slope wedge @80"      "$(val "$sl" wedge)"          60 244
+band "tank slope nondecreasing"  "$(val "$sl" nondecreasing)"  1 1
+o=$(run tankoil 256 80 80)
+sl=$(echo "$o" | grep '^SLOPE')
+band "tankoil slope wedge @80 (control)" "$(val "$sl" wedge)" 0 59
 
 # ---- Viscosity: oil must visibly lag water -------------------------------
 # The two runs are the SAME basin, volume and seed, and differ only in the
@@ -173,17 +222,18 @@ band "layers ordered"            "$(val "$o" ordered)"   1 1
 
 # ---- PRD criterion 7: lava + water -> stone + steam ----------------------
 # THIS IS THE ONE THAT ROTTED. Bands are +-25% around the re-measured values
-# (terminal lava 815, steam peak 184), plus the two structural facts that must
-# hold whatever the tuning: the quench cycle CLOSES -- every steam cell comes
-# home, so water returns to exactly its starting count -- and the reaction
-# STOPS rather than fizzling on forever.
+# (terminal lava 835, steam peak 182 -- re-fitted after interior mobility,
+# PRD_PARITY item 2; they were 815 / 184 before it), plus the two structural
+# facts that must hold whatever the tuning: the quench cycle CLOSES -- every
+# steam cell comes home, so water returns to exactly its starting count -- and
+# the reaction STOPS rather than fizzling on forever.
 echo "[lavawater 256, 12000 steps] PRD 7 -- quench, at the fitting protocol"
 o=$(run lavawater 256 12000 5)
 lv=$(echo "$o" | grep '^TRAJ material=lava')
 st=$(echo "$o" | grep '^TRAJ material=steam')
 wa=$(echo "$o" | grep '^TRAJ material=water')
-band "lavawater terminal lava"   "$(val "$lv" last)"  610 1020
-band "lavawater steam peak"      "$(val "$st" max)"   135 235
+band "lavawater terminal lava"   "$(val "$lv" last)"  626 1044
+band "lavawater steam peak"      "$(val "$st" max)"   136 228
 band "lavawater steam burnout"   "$(val "$st" burnout)" 1 1
 band "lavawater water delta"     "$(val "$wa" delta)"   0 0
 

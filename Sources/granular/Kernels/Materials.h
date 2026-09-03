@@ -1007,17 +1007,26 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     //  Protocol, unchanged and quoted so it can be re-run verbatim:
     //     --verify --scene lavawater --size 256 --seed 7 --steps 12000
     //              --verify-every 5
+    //  (1 s = 120 steps; "stopped by" is the last step the lava count
+    //  changed, read off the VERIFY stream; the steam peak is TRAJ max.)
     //
-    //     lava @1s  @5s  @10s  @25s  @50s  @100s   steam pk   stopped by
-    //          1509  952   815   815   815    815    184 @1.0s    10 s
+    //     lava @1s  @5s  @10s  @25s  @50s  @100s   steam pk    stopped by
+    //          1511  934   835   835   835    835    182 @115   step 1165 (9.7 s)
     //
-    //  * not an instant swap -- 9% of the blob converted after one second;
-    //  * reads as a reaction -- 42% converted by 5 s, with a steam plume
-    //    peaking at 184 cells (11% of the blob) one second in;
-    //  * not a fizzle -- 815 at 10 s and unchanged at 25, 50 and 100 s.
-    //    Stopped dead, 49% of the lava surviving as a crusted persistent
-    //    hazard, +838 stone, and WATER RETURNS TO EXACTLY ITS STARTING
+    //  * not an instant swap -- 8.6% of the blob converted after one second;
+    //  * reads as a reaction -- 43% converted by 5 s, with a steam plume
+    //    peaking at 182 cells (11% of the blob) one second in;
+    //  * not a fizzle -- 835 at 10 s and unchanged at 25, 50 and 100 s.
+    //    Stopped dead, 50.5% of the lava surviving as a crusted persistent
+    //    hazard, +818 stone, and WATER RETURNS TO EXACTLY ITS STARTING
     //    18200 -- the quench cycle closes to the cell.
+    //
+    //  RE-FITTED AGAIN after interior mobility (P1, 08532b9; PRD_PARITY
+    //  item 2 sub-item 4). The previous record of this exact protocol read
+    //  1509 / 952 / 815 ... / 815, steam 184, +838 stone. Water's interior
+    //  now moves, so the blob's water jacket refreshes a little faster; the
+    //  numbers moved by +2.5% lava and -1% steam, and scenes-regress.sh's
+    //  lavawater bands were re-centred on these values in the same commit.
     //
     //  The criterion is met and the SHAPE of the result is the same; the
     //  magnitudes moved (more lava survives, a smaller plume) because the

@@ -200,6 +200,73 @@ struct LevelResult {
     }
 }
 
+/// The SHAPE of a collapsing body, mid-transient -- PRD_PARITY item 2.
+///
+/// `LevelResult` looks at the fixed point, and a body that stands as a
+/// rectangle for 400 steps and then levels satisfies every fixed-point
+/// assertion in the repository. This is the assertion ON THE PATH: sampled at
+/// one early step, is the face a WEDGE (fill width growing with depth) or a
+/// WALL (the same width on every row)?
+///
+/// Per row of the basin, `width` is the number of cells of the profiled
+/// material between the basin walls. It is used instead of the rightmost
+/// column because a collapsing face throws single-cell droplets ahead of
+/// itself, and the rightmost column of a row is then a droplet, not the face;
+/// the count is unmoved by a droplet. The rightmost column is still reported,
+/// per band, for a human reading the line -- it is not scored.
+///
+/// The wet span (topmost row holding the material down to the floor) is cut
+/// into `bands` equal slices and each slice is summarised by its MEDIAN, so the
+/// two-row film that drains along the floor under a wall cannot make the
+/// bottom band read as a step up. Scores, top band to bottom band:
+///
+///   mono     band pairs where the lower band is at least as wide, within
+///            `tol`, as the one above it. `mono == bands-1` is "monotonically
+///            non-decreasing with depth" -- and a WALL satisfies it too, since a
+///            constant profile is non-decreasing. Necessary, not sufficient.
+///   rising   band pairs where the lower band is wider by at least `tol`. A
+///            wedge rises on nearly every pair; a wall on none. This is the
+///            number that separates the two.
+///   wedge    bottom-band width minus top-band width, in cells.
+struct SlopeResult {
+    var material: Int
+    var step: UInt64
+    var bands: Int
+    var tol: Int
+    /// Topmost interior row holding the material within the basin, or -1.
+    var wetTop: Int
+    var floorY: Int
+    /// Median fill width per band, top to bottom.
+    var widths: [Int]
+    /// Median rightmost basin-relative column per band, top to bottom (-1 =
+    /// no material in the median row).
+    var rights: [Int]
+
+    var pairs: Int { max(0, bands - 1) }
+    var mono: Int {
+        guard widths.count >= 2 else { return 0 }
+        var n = 0
+        for k in 0..<(widths.count - 1) where widths[k + 1] >= widths[k] - tol { n += 1 }
+        return n
+    }
+    var rising: Int {
+        guard widths.count >= 2 else { return 0 }
+        var n = 0
+        for k in 0..<(widths.count - 1) where widths[k + 1] >= widths[k] + tol { n += 1 }
+        return n
+    }
+    var wedge: Int { widths.isEmpty ? 0 : (widths[widths.count - 1] - widths[0]) }
+
+    func line() -> String {
+        "SLOPE material=\(Cell.name(material)) step=\(step) bands=\(bands) tol=\(tol) "
+        + "wet_top=\(wetTop) wet_rows=\(wetTop < 0 ? 0 : floorY - wetTop) "
+        + "width=[" + widths.map(String.init).joined(separator: ",") + "] "
+        + "right=[" + rights.map(String.init).joined(separator: ",") + "] "
+        + "mono=\(mono) rising=\(rising) pairs=\(pairs) wedge=\(wedge) "
+        + "nondecreasing=\(pairs > 0 && mono == pairs ? 1 : 0)"
+    }
+}
+
 struct LeakResult {
     /// Per-material count of cells OUTSIDE the sealed region, excluding EMPTY
     /// and STONE (the wall itself lives outside `|dx|+|dy| < r`).
@@ -423,6 +490,48 @@ enum Measure {
                            columns: tops.count, wetColumns: wet,
                            minTop: lo, maxTop: hi,
                            meanTop: wet > 0 ? Double(sum) / Double(wet) : .nan)
+    }
+
+    // -- slope: the shape of the collapse ------------------------------------
+
+    /// See `SlopeResult`. `x0..<x1` are the basin's interior columns, rows
+    /// `yMin..<floorY` are the basin's playable rows.
+    static func slope(_ v: GridView, material: Int,
+                      x0: Int, x1: Int, yMin: Int, floorY: Int,
+                      bands: Int = 8, tol: Int = 1, step: UInt64) -> SlopeResult {
+        let cx0 = max(0, x0), cx1 = min(v.n, x1)
+        let ylo = max(0, yMin), yhi = min(v.n, floorY)
+        var r = SlopeResult(material: material, step: step, bands: bands, tol: tol,
+                            wetTop: -1, floorY: yhi, widths: [], rights: [])
+        guard cx0 < cx1, ylo < yhi, bands >= 2 else { return r }
+
+        // Per-row fill width and rightmost column, basin-relative.
+        var width = [Int](repeating: 0, count: yhi - ylo)
+        var right = [Int](repeating: -1, count: yhi - ylo)
+        for y in ylo..<yhi {
+            var w = 0, rx = -1
+            for x in cx0..<cx1 where v.mat(x, y) == material { w += 1; rx = x - cx0 }
+            width[y - ylo] = w
+            right[y - ylo] = rx
+        }
+        guard let firstWet = width.firstIndex(where: { $0 > 0 }) else { return r }
+        r.wetTop = ylo + firstWet
+        let wet = Array(firstWet..<width.count)
+        guard wet.count >= bands else { return r }
+
+        func median(_ a: [Int]) -> Int {
+            let s = a.sorted()
+            return s[s.count / 2]
+        }
+        for b in 0..<bands {
+            let lo = wet.count * b / bands
+            let hi = wet.count * (b + 1) / bands
+            guard lo < hi else { r.widths.append(0); r.rights.append(-1); continue }
+            let rows = wet[lo..<hi]
+            r.widths.append(median(rows.map { width[$0] }))
+            r.rights.append(median(rows.map { right[$0] }))
+        }
+        return r
     }
 
     // -- leak ---------------------------------------------------------------
@@ -842,6 +951,9 @@ struct SceneProbe {
     private var worstLeak: LeakResult? = nil
     private var worstLeakStep: UInt64 = 0
     private var everLeaked: UInt64 = 0
+    /// The step of the last `observe`, so the summary SLOPE line can say
+    /// which step it describes.
+    private var lastStep: UInt64 = 0
 
     init(kind: SceneKind, size: Int, config: MeasureConfig) {
         self.kind = kind
@@ -867,6 +979,7 @@ struct SceneProbe {
     /// computed (so the hash is not recomputed) and the live grid.
     mutating func observe(grid: Grid, stats: VerifyStats, step: UInt64) -> [String] {
         var out: [String] = []
+        lastStep = step
         quiesceMat.push(stats.matHash, step: step)
         quiesceByte.push(stats.byteHash, step: step)
         traj.push(stats.counts, step: step)
@@ -897,6 +1010,12 @@ struct SceneProbe {
                     v, material: geom.levelMaterial,
                     x0: b.x0, x1: b.x1, floorY: geom.floorY).line())
             }
+            if wanted.contains(.level), let b = geom.basin {
+                out.append("step=\(step) " + Measure.slope(
+                    v, material: geom.levelMaterial,
+                    x0: b.x0, x1: b.x1, yMin: geom.basinTop, floorY: geom.floorY,
+                    step: step).line())
+            }
             if wanted.contains(.order) {
                 out.append("step=\(step) "
                            + Measure.order(v, expected: geom.orderTopToBottom).line())
@@ -921,6 +1040,11 @@ struct SceneProbe {
         if wanted.contains(.level), let b = geom.basin {
             out.append(Measure.level(v, material: geom.levelMaterial,
                                      x0: b.x0, x1: b.x1, floorY: geom.floorY).line())
+        }
+        if wanted.contains(.level), let b = geom.basin {
+            out.append(Measure.slope(v, material: geom.levelMaterial,
+                                     x0: b.x0, x1: b.x1, yMin: geom.basinTop,
+                                     floorY: geom.floorY, step: lastStep).line())
         }
         if wanted.contains(.order) {
             out.append(Measure.order(v, expected: geom.orderTopToBottom).line())

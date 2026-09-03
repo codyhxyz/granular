@@ -122,6 +122,9 @@ struct SceneGeometry {
     /// Interior column range a liquid level is measured across, if the scene
     /// has a basin.
     var basin: (x0: Int, x1: Int)?
+    /// First interior row of the basin's playable column (the top of its side
+    /// walls). Rows [basinTop, floorY) are what the SLOPE profile reads.
+    var basinTop: Int = 0
     /// Manhattan-disc seal: interior cell (x,y) is INSIDE iff
     /// `abs(x-cx) + abs(y-cy) < r`. Every mobile cell starts inside and must
     /// stay inside forever.
@@ -181,6 +184,7 @@ extension SceneKind {
             let b = SceneKind.tankBasin(n)
             var g = SceneGeometry(floorY: n - floorH)
             g.basin = (b.x0, b.x1)
+            g.basinTop = SceneKind.tankBasinTop(n)
             g.levelMaterial = (self == .tankoil) ? Int(GR_OIL) : Int(GR_WATER)
             return g
         case .vessel:
@@ -236,6 +240,14 @@ extension SceneKind {
         let w = max(16, want)
         let x0 = (n - w) / 2
         return (x0, x0 + w)
+    }
+
+    /// The tank basin's top row: where its side walls start. Shared by the
+    /// painter and `geometry()` so the SLOPE profile reads exactly the rows
+    /// the walls enclose.
+    static func tankBasinTop(_ n: Int) -> Int {
+        let floorY = n - floorHeight(n)
+        return max(wallThickness(n), floorY - max(16, n * 60 / 100))
     }
 }
 
@@ -615,7 +627,7 @@ enum Scene {
 
         let wall = SceneKind.wallThickness(n)
         let b = SceneKind.tankBasin(n)
-        let basinTop = max(wall, floorY - max(16, n * 60 / 100))
+        let basinTop = SceneKind.tankBasinTop(n)
 
         c.rect(b.x0 - wall, basinTop, b.x0, floorY, GR_STONE)
         c.rect(b.x1, basinTop, b.x1 + wall, floorY, GR_STONE)

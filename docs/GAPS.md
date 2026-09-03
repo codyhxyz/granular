@@ -146,6 +146,15 @@ Four sub-items, all mechanical:
    100s … 40% of the lava surviving as a crusted persistent hazard*") does not describe the
    shipped build.
 
+**Status after PRD_PARITY item 2.** Sub-item 3 is now stronger than asked: `nonneg.sh`
+runs the STRONG conservation test (per-material `min == max` across every step, all
+eleven scenes, with three positive controls) and `scenes-regress.sh` asserts the
+*path* of the tank collapse (`SLOPE` at step 80: `wedge` ≥ 60, which reads 3 on the
+ad1935f kernel and 193 on P1). Sub-item 4 was re-fitted a second time after interior
+mobility: terminal lava 835, steam peak 182, stopped by step 1165 — recorded in
+`Materials.h` next to the protocol, and the lavawater bands re-centred in the same
+commit.
+
 **Violates.** PRINCIPLES §12 (every value is a rank/ratio/fitted — half the annotations
 now describe a value rather than select it); heuristic #1 "Dragon principle: freeze the
 instruction set" (power 5) — the frozen contract now contains two statements false about
