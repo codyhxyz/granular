@@ -85,13 +85,15 @@ look "2 of 3 -- POUR SAND  (--scene pile)" \
      pile
 
 look "3 of 3 -- LIGHT AN OIL POOL  (--scene oilfire)" \
-     "A sealed box of oil ignited from 16 cells at its centre. Fire peaks at
-  1263 cells two seconds in and is out at four; smoke peaks at 24393 and
-  clears at five. Flames now FADE TOWARD SMOKE COLOUR as their budget runs
-  out -- that shipped this pass and has never been seen by anyone. Does the
-  budget read as guttering, or just as flicker? Does the front read as a front?
-  656 cells of oil survive at the walls: does that read as unburnt fuel or as
-  a bug?" \
+     "A pool of oil in the bottom quarter of a sealed box, lit by 16 cells
+  resting on its surface at the far left, with three times the pool's volume
+  of headroom above it. Fire peaks at 241 cells half a second in and is out
+  at 1.7; smoke peaks at 8065 and clears at 3.6. The front sweeps left to
+  right and leaves a diagonal wave of smoke behind it. Flames FADE TOWARD
+  SMOKE COLOUR as their budget runs out. Does the budget read as guttering,
+  or just as flicker? Does the front read as a front? Does the smoke read as
+  smoke, or still as the pool recoloured? (GR_OILFIRE_FULL=1 shows the box
+  full to the lid, which is what it used to look like.)" \
      oilfire
 
 echo

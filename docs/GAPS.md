@@ -466,35 +466,62 @@ every determinism check passes. It costs the *fixed point*, so any future band o
 
 ---
 
-**D9 — `oilfire`'s "the smoke is exactly the oil's silhouette" cannot be fixed by anything
-in the gas ladder. Effort: it is a SCENE question, not an engine one. Filed by PRD_PARITY
-P5.**
-PRD_PARITY item 5 gives `oilfire` at step 220 as its worse example: "the smoke region is
-100% smoke in EXACTLY THE SILHOUETTE of the oil it replaced, so combustion looks like a
-recolour operation rather than a fire", and asks for a cross-check that the smoke's outline
-has "drifted, spread and thinned". P5 landed the wander column and re-fitted the gas
-dispersion class, and **`oilfire` is BIT-IDENTICAL under it** — counts, mathash and bytehash
-on every step of a 3000-step run at `--verify-every 5`, and on every step of 600 at
-`--verify-every 1`.
+**D9 — CLOSED. `oilfire`'s "the smoke is exactly the oil's silhouette" was a SCENE
+problem, and the scene was fixed. Filed by PRD_PARITY P5, closed by the P5 repair.**
 
-That is not a failure of the mechanism; it is arithmetic. The `oilfire` chamber's interior is
-**175 x 186 = 32550 cells** and its oil pool is **32534 of them**: the box is 99.95 % fuel.
-Combustion is 1:1 and conserves matter exactly (that is PRD_PARITY item 3's whole point), the
-box is sealed, so at the moment the last oil burns there are ~32500 smoke cells in a 32550-cell
-box. A gas in a box that full never has a free straight rung, never has a free lateral, and
+**THE FINDING, unchanged.** PRD_PARITY item 5 gives `oilfire` at step 220 as its worse
+example: "the smoke region is 100% smoke in EXACTLY THE SILHOUETTE of the oil it
+replaced, so combustion looks like a recolour operation rather than a fire". P5 landed
+the `wander` column and re-fitted the gas dispersion class, and `oilfire` was
+BIT-IDENTICAL under it — counts, mathash and bytehash on every step of 3000.
+
+That was never a failure of the mechanism; it was arithmetic. The chamber interior was
+**175 x 186 = 32550 cells** and the oil pool **32534 of them**: 99.95 % fuel. Combustion
+is 1:1 and conserves matter exactly (PRD_PARITY item 3's whole point), the box is sealed,
+so at the moment the last oil burned there were ~32500 smoke cells in a 32550-cell box. A
+gas in a box that full never has a free straight rung, never has a free lateral, and
 therefore never reaches ANY of the ladder machinery — `wander`, the dispersion class, the
-momentum bits or the diagonals. Measured directly: PLUME on `oilfire` reads `fill=0.9932
-span_fill=0.9942 holes=188` at step 220 both before and after.
+momentum bits or the diagonals. PLUME read `fill=0.9921 span_fill=0.9937 widest_row=175`
+at step 220 both before and after.
 
-**Three ways out, none of them item 5's.** (a) Give the scene HEADROOM — a chamber taller
-than its fuel pool, which is a one-line change to `Scene.swift` and re-fits every `oilfire`
-band, and `oilfire` is the fitting instrument for items 3 and 4. (b) Vent the chamber. (c)
-Make combustion expand — one fuel cell into more than one gas cell — which creates matter and
-is forbidden by non-negotiable 1. (a) is the honest one and it is a scene edit that should be
-made deliberately, with the four bands it moves re-fitted in the same commit.
+**THE REMEDY WAS (a), HEADROOM, AND IT IS DONE.** `Scene.swift`'s `oilfire` now puts the
+pool in the bottom **quarter** of the chamber — 8050 cells with three times that in free
+space above it — and the ratio is stated before the picture is looked at: combustion is
+1:1, the smoke lifetime outlasts the burn, so the densest the chamber can get is
+P / (P + H), and H = 3P bounds that at 0.25. Swept over H = 5P / 3P / 2P the reading moves
+monotonically (span_fill 0.3443 / 0.4057 / 0.4635), and 3P is the value that also keeps
+the fire front large enough for this scene to remain the fitting instrument for items 3
+and 4.
 
-Cost of leaving it: the `oilfire` picture at step 220 still reads as a recolour. No
-conservation, determinism or seal exposure whatsoever — the scene is untouched by P5.
+    PLUME material=smoke step=220        full box        headroom
+      fill                                0.9921          0.2478
+      span_fill                           0.9937          0.4057
+      widest_row                             175              93
+      med_row                                175              44
+
+**THE IGNITION STORY HAD TO CHANGE WITH IT AND DID NOT COST A NUMBER.** The full box lit
+because FIRE was the stuck partner, packed against the lid with every rung refused. An
+ignition block resting on an open pool rises away and never probes. What lights the pool
+now is the OTHER half of the same contact pair — a surface oil cell IS stuck (own material
+below and to both sides; `up` is not a rung for a faller), so it probes every step and the
+clustering column turns two or three FIRE neighbours into certainty. The pool burns 8050 →
+1 either way. Materials.h's pairing rule is what made this a scene edit rather than a
+table edit.
+
+**THE OLD GEOMETRY IS NOT LOST, IT IS A CONTROL.** `GR_OILFIRE_FULL=1` reconstructs it at
+scene-construction time and is bit-identical to f05408c on all 601 VERIFY lines of a
+600-step `--verify-every 1` run at seeds 1 and 7. `scenes-regress.sh` runs it every time
+and asserts all four PLUME bands FAIL on it. Every `oilfire` sweep recorded in Materials.h
+is therefore still reproducible verbatim, which is why those notes were tagged rather than
+deleted.
+
+**WHAT IT COST.** Ten `oilfire` bands re-fitted in `scenes-regress.sh`, all of them by the
+same arithmetic (a quarter of the fuel): empty@400 30860 → 55344 (still a POINT band),
+ash@400, fire peak 600..1700 → 120..600 (measured 241), smoke peak, oil consumed, front
+largest 80..2000 → 25..2000 (measured 60). As FRACTIONS of the pool the front is unchanged
+— 2.8 % before, 3.0 % after — and the clustering positive control was re-run on the new
+pool rather than carried over: largest 8 and adj_frac 0.6316 with clustering back to 0,
+against the shipped 60 and 0.7386.
 
 ---
 

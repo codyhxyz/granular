@@ -261,6 +261,11 @@ At the window's 120 steps/s that is a 32 000-cell oil pool reduced to litter in 
 seconds**, ending as a black chamber. Garden is ash in **1.7 seconds**. You can watch this
 world die; you cannot build anything in it.
 
+*(The `oilfire` row above is a reading of the pre-item-3 build on the pre-item-5 SCENE.
+Both have since changed: item 3 closed the mass sink, and the item 5 repair gave the
+chamber headroom, so the pool is 8050 cells rather than 32534 and the starting void 55344
+rather than 30860. `GR_OILFIRE_FULL=1` restores the geometry this row was taken on.)*
+
 **What to build — three back-edges, all table rows, zero engine work.**
 
 1. **A solid combustion product.** `SMOKE → ASH` (a falling powder) instead of
@@ -328,6 +333,45 @@ demands. Containment lives in `pc_can_enter`, not in the ladder, so the seal is 
 construction.
 
 Re-fit the smoke and steam lifetimes afterward so a plume still clears in a legible time.
+
+**ACCEPTANCE, AS AMENDED AFTER THE WORK AND THE VERIFICATION.** The item was written with
+one number — "smoke cells divided by the area of its bounding box drops from today's
+near-1.0 solid block to at most 0.65" — and a visual sentence: one or more rising columns,
+visible empty space, the smoke not reaching the side walls, thinning near the ceiling.
+Three corrections, all measured, all recorded here so the criterion does not read as
+satisfied by work that did not do it:
+
+1. **`fill <= 0.65` gates on `oilfire` and cannot fail on `garden`.** "near-1.0" is a
+   literal description of `oilfire` (0.9921) and a false one of `garden`, where the
+   pre-item build already read 0.18 because the bounding box is the whole chamber while
+   the dense mass is a triangle in a fifth of it. THE STATED CRITERION IS THEREFORE THE
+   `oilfire` ONE, and it is banded there with a live positive control
+   (`GR_OILFIRE_FULL=1`) that fails it. On `garden` the numbers that discriminate are
+   `span_fill` (0.61 → 0.45, banded [0.30..0.52]) and `widest_row` (175 → 116, banded
+   [1..150]); both were watched to FAIL on the pre-item build.
+
+2. **"Thins out near the ceiling" is true of a plume in free air and false under a sealed
+   lid, and the second is not a defect.** A conserved cellular gas has no dilution: one
+   cell is one cell, and its only outs are to spread or to decay, so a riser under a lid
+   must accumulate there. Measured on `garden`: at step 100, with the head still climbing,
+   the topmost occupied row holds 2 cells against a body median of 36; at step 200, sixty
+   steps after the head reached the roof, the top row holds 116 against a median of 31.
+   The clause is banded at step 100, where it is a statement about the plume. What DID
+   have to move at the ceiling was the wall-to-wall sheet — THREE rows of exactly 175 of
+   175 (y=53/54/55) on the pre-item build, with nine rows touching the right wall and four
+   the left — and `widest_row` is the number for that.
+
+3. **"The smoke does not reach the side walls" is very nearly true and was overstated
+   once.** On `garden` at step 200 the chamber interior is x=40..214 and exactly ONE row
+   out of 193 — y=53, the ceiling row — runs to x=214. The pre-item build touched the
+   right wall on 9 rows and the left on 4. The claim "it does not reach either side wall"
+   appeared in the P5 report and is not true at cell resolution; the honest form is "it
+   touches the right wall on one ceiling row and the left wall on none".
+
+**AND THE SECOND SCENE NEEDED A SCENE EDIT, NOT A TABLE EDIT.** `oilfire` did not respond
+to any gas value because its chamber was 99.95 % fuel and a gas in a box that full never
+reaches the ladder at all. GAPS.md D9 has the arithmetic; the pool now occupies the bottom
+quarter of the chamber and the item's own number moved 0.9921 → 0.2478.
 
 ---
 

@@ -11,6 +11,43 @@
 //  nothing else has a real-world source at all.
 //
 //  ==========================================================================
+//  READ THIS BEFORE TRUSTING ANY `oilfire` NUMBER IN THIS FILE.
+//  ==========================================================================
+//  THE `oilfire` SCENE CHANGED SHAPE, and this file quotes it more than any
+//  other scene. Until the PRD_PARITY item 5 repair its chamber was filled with
+//  oil to the underside of the lid -- 32534 oil cells in 32550 interior cells,
+//  99.95% fuel. Scene.swift now gives it HEADROOM: the pool is the bottom
+//  QUARTER of the chamber, 8050 cells, and the rest is free space. The reason
+//  is in the scene's own header and in GAPS.md D9, and it is not a tuning
+//  choice: a gas in a box that full never has a free rung of any kind, so the
+//  entire gas ladder was unreachable and the smoke could only ever be the
+//  silhouette of the fuel.
+//
+//  WHAT THAT DOES TO THE RECORD BELOW, said plainly:
+//
+//    * Every sweep in this file that used `oilfire` as its instrument -- the
+//      OIL and SMOKE lateralP re-sweeps, the fireP/fireLateralP sweep, the
+//      AC8 ignition sweep, the clustering table -- was taken on the FULL-BOX
+//      geometry. Their SHAPES (monotone / non-monotone / flat) are what those
+//      notes conclude from and those conclusions stand. Their ABSOLUTE counts
+//      are four times too large for the shipped scene.
+//
+//    * THEY ARE STILL EXACTLY RE-RUNNABLE, which is why they are kept rather
+//      than deleted. `GR_OILFIRE_FULL=1` reconstructs the pre-repair geometry
+//      at scene-construction time, and it is bit-identical to commit f05408c
+//      on all 601 VERIFY lines of a 600-step --verify-every 1 run at seeds 1
+//      and 7 -- counts, mathash and bytehash. Any sweep quoted below can be
+//      reproduced verbatim by exporting that variable.
+//
+//    * The two places that describe the SHIPPED build rather than a sweep --
+//      the AC8 fire-lifetime note and the PRD_PARITY 5 gas note -- were
+//      re-measured on the new geometry and say so at the point of use.
+//
+//  The scale factor, for reading an old absolute number: the pool went 32534
+//  -> 8050, a factor of 4.04, and the fire front scales with it (peak 907 ->
+//  241 cells, 2.8% -> 3.0% of the pool).
+//
+//  ==========================================================================
 //  VALUE DISCIPLINE (PRINCIPLES 12 / PRD criterion 15)
 //  ==========================================================================
 //  Every number below carries one of three annotations, and any number that
@@ -978,18 +1015,30 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  THE LIFETIME WAS RE-CHECKED AND NEEDED NO CHANGE, which is worth recording
 //  because item 5 asked for a re-fit. Smoke's last non-zero step on garden is
 //  348 (seed 1) / 351 (seed 7) both before and after -- IDENTICAL, because the
-//  budget is a per-cell age and the wander does not touch regB -- and on oilfire
-//  it is 477/479, unchanged for the stronger reason below. The plume still
-//  clears; 230 stays.
+//  budget is a per-cell age and the wander does not touch regB. The plume still
+//  clears; 230 stays. On oilfire the clearance step moved 479 -> 435 (seed 7)
+//  when that SCENE was given headroom, which is a quarter as much fuel making a
+//  quarter as much smoke, not a change of decay rate; the decay row is untouched
+//  and `oilfire smoke @500 (cleared)` still reads 0.
 //
-//  WHAT THIS BUYS NOTHING ON, STATED SO NOBODY RE-RUNS IT. --scene oilfire is
-//  BIT-IDENTICAL under this item -- counts, mathash and bytehash on every step
-//  of 3000. Its chamber interior is 175 x 186 = 32550 cells and its oil pool is
-//  32534 of them, so the box is 99.95% fuel; one oil cell becomes one smoke cell
-//  in place, and a gas in a box that full never has a free rung of any kind, so
-//  no ladder change can be reached. The "smoke in exactly the oil's silhouette"
-//  look is a consequence of the SCENE plus exact mass conservation, not of the
-//  gas ladder, and no value in this row can move it. See GAPS.md D9.
+//  WHAT THIS ROW COULD NOT BUY ON ITS OWN, AND WHAT FIXED THAT. When these
+//  three bytes were fitted, --scene oilfire was BIT-IDENTICAL under them --
+//  counts, mathash and bytehash on every step of 3000 -- and that was correctly
+//  diagnosed as arithmetic rather than mechanism: the chamber interior was
+//  175 x 186 = 32550 cells and the oil pool 32534 of them, 99.95% fuel, so one
+//  oil cell became one smoke cell in place and a gas in a box that full never
+//  had a free rung of any kind. NO VALUE IN THIS ROW COULD MOVE IT, and none
+//  was changed to try. GAPS.md D9 named the remedy and the PRD_PARITY 5 repair
+//  applied it in Scene.swift: the pool is now the bottom quarter of the chamber
+//  and the free space above it is three times the fuel. With the ladder values
+//  below UNCHANGED, oilfire's PLUME at step 220 went
+//
+//      fill 0.9921 -> 0.2478   span_fill 0.9937 -> 0.4057
+//      widest_row  175 -> 93   med_row     175 -> 44
+//
+//  so these three bytes were always right and were always starved of input.
+//  `GR_OILFIRE_FULL=1` reconstructs the starved geometry on demand and
+//  scenes-regress.sh runs it as the positive control for those four bands.
     {   2 /* rank */,
         GR_LADDER_LIQ(2) /* disp 2 -- fitted:P5-plume, table above. Was 6
                (reach 64). A gas does not LEVEL; 64 made it settle into a sheet
@@ -1400,20 +1449,33 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     //     1.0 s  fire  726  smoke   7372        2.9 s  fire    0  smoke 15201
     //     1.9 s  fire 1248  smoke  22183 (pk)   4.4 s  fire    0  smoke     0
     //
-    // A clean rise-peak-fall. The table above is the evidence for the VALUE;
-    // for the SHIPPED build the numbers are these, re-measured with the same
-    // scene and seed at --verify-every 5 so the peaks are real peaks:
+    // A clean rise-peak-fall. The table above is the evidence for the VALUE, and
+    // it was taken on the FULL-BOX oilfire (see the notice at the head of this
+    // file); reproduce it with GR_OILFIRE_FULL=1.
     //
-    //     fire  peak 1263 @ 2.0 s (3.9% of the body -- a thin front, not a
-    //                              sheet of flame), 3 cells left at 3.0 s,
-    //                              out at 4.0 s
-    //     smoke peak 24393 @ 2.3 s, 15005 still standing at 3.0 s,
-    //                              cleared by 5.0 s
-    //     oil   32534 -> 656, i.e. 2.0% survives as an unburnt residue
+    // FOR THE SHIPPED BUILD AND THE SHIPPED SCENE the numbers are these,
+    // re-measured at --verify-every 5 on --scene oilfire --seed 7 so the peaks
+    // are real peaks. 1 s = 120 steps; the pool is 8050 cells:
+    //
+    //     fire  peak 241 @ 0.54 s (3.0% of the pool -- a thin front, not a
+    //                              sheet of flame), out by 1.7 s
+    //     smoke peak 8065 @ 1.7 s, 297 still standing at 3.3 s,
+    //                              cleared by 3.6 s
+    //     oil   8050 -> 1, i.e. a single cell of residue in a floor corner
     //
     // Spreads, smokes, dies -- criterion 8, with burnout=1 reported by the
-    // harness, and the smoke outliving the flame by 1.25x so it still reads as
+    // harness, and the smoke outliving the flame by 2.1x so it still reads as
     // the EVIDENCE that fire ran.
+    //
+    // AND THE IGNITION GEOMETRY CHANGED WITH THE SCENE, which matters to this
+    // pair more than to any other row in the file. The full box lit because
+    // FIRE was the stuck partner (packed against the lid, every rung refused).
+    // An open pool lights because OIL is: a surface oil cell has its own
+    // material below and to both sides and `up` is not a rung for a faller, so
+    // it probes every step, and the ignition block gives it two or three FIRE
+    // neighbours, which the clustering column turns into certainty. The pool
+    // burns from 8050 to 1 either way. THE PAIRING RULE AT THE HEAD OF THIS
+    // TABLE IS WHAT MADE THAT SCENE EDIT POSSIBLE WITHOUT TOUCHING A NUMBER.
     //
     // TWO CORRECTIONS TO WHAT THIS USED TO SAY. It claimed the fire was "out at
     // 2.9 s ... with the smoke clearing by 4.4 s", and elsewhere in this file
@@ -1438,7 +1500,11 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     // nothing to fit it against beyond the same connectivity readout.
     //
     // WHAT IT BUYS, MEASURED on --scene oilfire --size 256, at the step of peak
-    // fire count, from a 1:1 ASCII dump of the whole world:
+    // fire count, from a 1:1 ASCII dump of the whole world. TAKEN ON THE
+    // FULL-BOX GEOMETRY (GR_OILFIRE_FULL=1); on the shipped pool, which is a
+    // quarter the size, the same control gives largest 8 -> 60 and adj_frac
+    // 0.6316 -> 0.7386, i.e. the same shape at a quarter the scale, and
+    // scenes-regress.sh's re-fitted bands are on those:
     //
     //                          clustering 0        clustering 255
     //     fire cells                  1263 @240             871 @175

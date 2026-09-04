@@ -312,29 +312,56 @@ struct FrontResult {
 /// and the difference is recorded here rather than left for the next agent:
 ///
 ///   fill        cells / (bounding-box area). THE ITEM'S STATED NUMBER, with a
-///               ceiling of 0.65 on `garden` at step 200. IT CANNOT FAIL THERE
-///               AND NEVER COULD: the pre-item build reads 0.18, because the
-///               smoke's bounding box is the whole chamber (a handful of cells
-///               drift down among the water) while the dense mass is a triangle
-///               occupying a fifth of it. The item's "near-1.0 solid block" is a
-///               true description of `oilfire`, where fill really is 0.9932, and
-///               a false one of `garden`. Reported, banded as a non-regression,
-///               and explicitly NOT the discriminator.
+///               ceiling of 0.65. IT IS THE RIGHT NUMBER ON THE RIGHT SCENE AND
+///               THE WRONG ONE ON THE OTHER, and which is which is the single
+///               most important thing on this struct.
+///               ON `oilfire` IT GATES: the item's "near-1.0 solid block" is a
+///               literal description there (0.9921 with the pool filled to the
+///               lid) and the scene's headroom repair took it to 0.2478. The
+///               band `oilfire plume fill @220 (item)` is that, and
+///               scenes-regress.sh runs `GR_OILFIRE_FULL=1` every time to watch
+///               it fail on the old geometry.
+///               ON `garden` IT CANNOT FAIL AND NEVER COULD: the pre-item build
+///               reads 0.18, because the smoke's bounding box is the whole
+///               chamber (a handful of cells drift down among the water) while
+///               the dense mass is a triangle occupying a fifth of it. Banded
+///               there as a non-regression only, and explicitly NOT the
+///               discriminator on that scene.
 ///   spanFill    cells / (sum over occupied rows of leftmost..rightmost). The
 ///               row-adaptive hull instead of the rectangle, which is what makes
 ///               it survive a few outlying cells that would blow a bounding box
 ///               up. A slab of gas fills its own hull; a plume with ragged edges
 ///               and gaps between tendrils does not. THIS IS ONE OF THE TWO THAT
 ///               FAIL ON THE PRE-ITEM BUILD (0.58 / 0.61 at seeds 1 / 7).
-///   widestRow   the most cells of the material in any single row. On a scene
-///               with walls this is the most direct statement of "the gas
-///               reached the side walls" there is: the pre-item build reads 175
-///               in a chamber 175 cells wide -- one row, wall to wall, solid.
-///               THE SECOND DISCRIMINATOR, and the most legible one.
+///   widestRow   the most cells of the material in any single row. A COUNT, NOT
+///               A WIDTH, and the two coincide only when the row is solid: the
+///               pre-item garden build reads 175 in a chamber 175 cells wide --
+///               one row, wall to wall, with no gap in it, and in fact THREE
+///               such rows stacked (y=53,54,55, counted at 1:1). The shipped
+///               build reads 126, which still SPANS 156 of the 175 columns at
+///               about 81% density.
+///               THE SECOND DISCRIMINATOR, and the most legible one, but do not
+///               read the number as a width.
 ///   tall        1 when the bounding box is strictly taller than it is wide. A
 ///               column has it; a layer levelled under a ceiling does not. Also
 ///               the item's, also already 1 before the item: necessary, not
 ///               sufficient.
+///   topRow      cells in the TOPMOST occupied row -- the head of the plume.
+///   medRow      the median occupied row -- the body of the plume.
+///               THESE TWO EXIST FOR ONE CLAUSE OF THE ITEM'S VISUAL TEXT: that
+///               the smoke should "thin out near the ceiling". WHETHER THAT IS
+///               TRUE DEPENDS ENTIRELY ON WHETHER THE HEAD HAS REACHED THE ROOF
+///               YET, and both readings are worth having:
+///                 garden @100, front still in free air:  top 2, med 36
+///                 garden @200, sixty steps under a lid:  top 116, med 31
+///                 oilfire @220, likewise under a lid:    top 93, med 44
+///               A CONSERVED CELLULAR GAS CANNOT THIN BY DILUTION -- one cell
+///               is one cell, and its only outs are to spread or to decay -- so
+///               a riser under a sealed lid MUST pile up there. The clause is a
+///               statement about a plume in free air, it is measured as one at
+///               step 100, and the ceiling reading is reported rather than
+///               engineered away. What DID have to move at the ceiling was the
+///               wall-to-wall sheet, and `widestRow` is the number for that.
 ///
 /// WHY NOT A COMPONENT WALK. FrontResult already walks components and `largest`
 /// is the right discriminator THERE because fire is sparse and the question is
@@ -362,6 +389,10 @@ struct PlumeResult {
     var rows: Int
     /// Widest single row, in cells of the material (not span).
     var widestRow: Int
+    /// Cells in the TOPMOST occupied row -- the head of the plume.
+    var topRow: Int
+    /// Median cells-per-occupied-row -- the body of the plume.
+    var medRow: Int
     /// Sum over occupied rows of (rightmost - leftmost + 1): the area of the
     /// ROW-ADAPTIVE hull rather than the rectangle.
     var spanArea: Int
@@ -380,7 +411,8 @@ struct PlumeResult {
         + "fill=\(String(format: "%.4f", fill)) "
         + "span_area=\(spanArea) span_fill=\(String(format: "%.4f", spanFill)) "
         + "holes=\(holes) tall=\(tall) "
-        + "rows=\(rows) widest_row=\(widestRow)"
+        + "rows=\(rows) widest_row=\(widestRow) "
+        + "top_row=\(topRow) med_row=\(medRow)"
     }
 }
 
@@ -881,6 +913,7 @@ enum Measure {
         let n = v.n
         var minX = n, minY = n, maxX = -1, maxY = -1
         var cells = 0, rows = 0, widest = 0, spanArea = 0
+        var perRow: [Int] = []
         for y in 0..<n {
             var inRow = 0, rowLo = -1, rowHi = -1
             for x in 0..<n where v.mat(x, y) == material {
@@ -892,6 +925,7 @@ enum Measure {
             }
             if inRow > 0 {
                 rows += 1
+                perRow.append(inRow)
                 cells += inRow
                 spanArea += rowHi - rowLo + 1
                 if inRow > widest { widest = inRow }
@@ -902,12 +936,17 @@ enum Measure {
         guard maxX >= 0 else {
             return PlumeResult(material: material, step: step, cells: 0,
                                x0: 0, y0: 0, w: 0, h: 0, rows: 0, widestRow: 0,
+                               topRow: 0, medRow: 0,
                                spanArea: 0, holes: 0)
         }
+        // `perRow` is built in increasing y, and y increases DOWNWARD, so
+        // element 0 is the highest occupied row -- the head of the plume.
+        let med = perRow.sorted()[perRow.count / 2]
         return PlumeResult(material: material, step: step, cells: cells,
                            x0: minX, y0: minY,
                            w: maxX - minX + 1, h: maxY - minY + 1,
                            rows: rows, widestRow: widest,
+                           topRow: perRow[0], medRow: med,
                            spanArea: spanArea, holes: spanArea - cells)
     }
 

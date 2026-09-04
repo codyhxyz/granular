@@ -259,17 +259,24 @@ band "lavaash ash burnout"       "$(val "$as" burnout)"   1 1
 
 # ---- PRD_PARITY item 3: combustion is no longer a mass sink --------------
 # The single number the item exists to move. Before SMOKE -> ASH, oilfire ran
-# empty 30860 -> 55688 by step 400: a 32534-cell oil pool deleted into a black
-# chamber. No row in Materials.h names GR_EMPTY any more, so this is now exact
-# rather than merely bounded, and the band is a POINT -- a single cell of void
-# created or destroyed anywhere in a burn fails it.
+# its whole oil pool into a black chamber by step 400. No row in Materials.h
+# names GR_EMPTY any more, so this is now exact rather than merely bounded, and
+# the band is a POINT -- a single cell of void created or destroyed anywhere in
+# a burn fails it.
+#
+# RE-FITTED BY THE PRD_PARITY 5 REPAIR, which gave this scene HEADROOM over its
+# pool (GAPS.md D9 remedy (a); see the header of `oilfire` in Scene.swift). The
+# pool went 32534 -> 8050 cells and the starting void 30860 -> 55344. The
+# POINT-ness of the void band is what carries item 3 and that is unchanged.
 echo "[oilfire 256, 400 steps] PRD_PARITY 3 -- combustion conserves matter"
 o=$(run oilfire 256 400 400)
 em=$(echo "$o" | grep '^VERIFY step=400 ' | grep -oE 'empty=[0-9]+' | cut -d= -f2)
-band "oilfire empty @400"        "$em"                    30860 30860
+band "oilfire empty @400"        "$em"                    55344 55344
 # NOTE the ` ash=` with a leading space: `mathash=0x...` and `bytehash=0x...`
 # both contain the substring `ash=0`, and without it this reads 0 and fails.
-band "oilfire ash @400"          "$(echo "$o" | grep '^VERIFY step=400 ' | grep -oE ' ash=[0-9]+' | head -1 | cut -d= -f2)"  18000 30000
+# 7768 measured, against a pool of 8050: by step 400 essentially all of it has
+# settled. The floor is half the pool, so the band catches the chain dying.
+band "oilfire ash @400"          "$(echo "$o" | grep '^VERIFY step=400 ' | grep -oE ' ash=[0-9]+' | head -1 | cut -d= -f2)"  4000 8066
 
 # ---- PRD criterion 8: fire spreads, smokes, dies -------------------------
 # burnout=1 on fire IS criterion 8 and is exact. The peaks carry the "reads as
@@ -281,19 +288,29 @@ fi=$(echo "$o" | grep '^TRAJ material=fire')
 sm=$(echo "$o" | grep '^TRAJ material=smoke')
 oi=$(echo "$o" | grep '^TRAJ material=oil')
 band "oilfire fire burnout"      "$(val "$fi" burnout)" 1 1
-# RE-FITTED BY PRD_PARITY 4. Was 900..1700 with a measured 1263. The connected
-# front burns fewer cells at once and finishes sooner -- 871 at seed 1, 907 at
-# seed 7, peaking at step 175 instead of 240 -- because every cell along a
-# connected front lights on the same sub-step instead of queueing behind its own
-# dice roll. The floor is 600 rather than 850 so the band still catches the
-# mechanism dying rather than freezing this tuning.
-band "oilfire fire peak"         "$(val "$fi" max)"     600 1700
-# RE-FITTED BY PRD_PARITY 4, for the smoke lifetime that item re-fitted
-# (160 -> 230, see the SMOKE decay row). At 230 essentially the whole pool is
-# smoke at once before any of it settles into ash, so the peak is the pool.
-band "oilfire smoke peak"        "$(val "$sm" max)"     18000 33000
+# RE-FITTED TWICE, AND BOTH RE-FITS ARE RECORDED BECAUSE THE SECOND ONE MOVES
+# THE BAND BY A FACTOR OF FOUR AND A READER IS ENTITLED TO KNOW WHY.
+#   PRD_PARITY 4 moved it 900..1700 -> 600..1700: a connected front lights every
+#   cell along itself on the same sub-step instead of queueing behind its own
+#   dice roll, so it burns fewer cells at once and finishes sooner (1263 @240
+#   became 907 @175).
+#   THE PRD_PARITY 5 REPAIR moved it again, and this one is pure ARITHMETIC, not
+#   a change of mechanism: the pool went from 32534 cells to 8050 when the scene
+#   got its headroom, and a front crossing a quarter as much fuel is a quarter
+#   as large. Measured 241 cells @65 (seed 7). As a FRACTION of the pool the
+#   front is unchanged -- 2.8% before, 3.0% after -- which is the number that
+#   carries "a thin front, not a sheet of flame", and it is why this is a
+#   re-fit and not a regression.
+band "oilfire fire peak"         "$(val "$fi" max)"     120 600
+# RE-FITTED BY PRD_PARITY 4 for the smoke lifetime (160 -> 230, see the SMOKE
+# decay row), and again by the PRD_PARITY 5 repair for the pool size. At 230
+# essentially the whole pool is smoke at once before any of it settles into
+# ash, so the peak IS the pool: 8065 of 8050 oil + 16 fire.
+band "oilfire smoke peak"        "$(val "$sm" max)"     4500 8100
 band "oilfire smoke burnout"     "$(val "$sm" burnout)" 1 1
-band "oilfire oil consumed"      "$(val "$oi" delta)"   -32534 -28000
+# The pool is 8050 and 8049 of it burns; 1 cell of residue survives in a floor
+# corner. The floor of the band is 85% of the pool, so an unburnt island fails.
+band "oilfire oil consumed"      "$(val "$oi" delta)"   -8050 -6800
 
 # ---- PRD_PARITY item 4: the burning region is a FRONT, not a spray -------
 # THE DISCRIMINATOR IS `largest`, NOT `adj_frac`, and that ordering is the whole
@@ -304,11 +321,16 @@ band "oilfire oil consumed"      "$(val "$oi" delta)"   -32534 -28000
 # The size of the largest 8-connected piece of fire is what actually separates
 # the two, and it moved 15 -> 255 at seed 7 (11 -> 216 at seed 1).
 #
-# BOTH BANDS WERE RUN AGAINST THE PRE-ITEM VALUES AND BOTH FIRE: rebuilding this
-# tree with `clustering` back to 0 gives largest=15 and adj_frac=0.6318, which
-# are below both floors.
+# BOTH BANDS WERE RUN AGAINST THE PRE-ITEM VALUES AND BOTH FIRE, and the control
+# WAS RE-RUN on the smaller pool the PRD_PARITY 5 repair left behind rather than
+# carried over: rebuilding this tree with `clustering` back to 0 on both
+# (FIRE, FLAMMABLE) rows gives largest=8 and adj_frac=0.6316 against the shipped
+# 60 and 0.7386. `largest` is re-fitted 80 -> 25 for the same arithmetic reason
+# the fire peak is (a quarter of the fuel is a quarter of the front); as a
+# fraction of the fire on the board the largest piece is 28% before the repair
+# and 25% after, so the property the band exists for did not move.
 fr=$(echo "$o" | grep '^FRONT material=fire')
-band "oilfire front largest"     "$(val "$fr" largest)"   80 2000
+band "oilfire front largest"     "$(val "$fr" largest)"   25 2000
 band "oilfire front adj_frac"    "$(val "$fr" adj_frac)"  0.65 1.0
 
 # ---- PRD criterion 9: the garden -----------------------------------------
@@ -329,6 +351,43 @@ fr=$(echo "$o" | grep '^FRONT material=fire')
 band "garden front largest"      "$(val "$fr" largest)"   40 2000
 
 # ---- PRD_PARITY item 5: the gas is a PLUME, not a coat of paint ----------
+# THE ITEM NAMES TWO SCENES AND THEY FAIL IT IN DIFFERENT WAYS, SO THEY GET
+# DIFFERENT BANDS. `oilfire` is the item's "worse example" -- the smoke in
+# exactly the silhouette of the oil it replaced -- and on THAT scene the item's
+# own stated acceptance number is exactly right and does gate: fill was 0.9921.
+# On `garden` the same number reads 0.1801 before any of this work started, and
+# cannot fail. Both facts are banded below, each beside its reason.
+#
+# ---- oilfire: the item's stated number, on the scene it describes ----------
+# THE SCENE ITSELF CHANGED HERE. Until the PRD_PARITY 5 repair the chamber was
+# 99.95% fuel (32534 oil in 32550 interior cells), so combustion -- which is 1:1
+# and conserves matter exactly -- filled a sealed box with ~32500 smoke cells,
+# and a gas in a box that full never has a free rung of ANY kind and therefore
+# never reaches the dispersion scan, the wander byte, the momentum bits or the
+# diagonals. GAPS.md D9 established that no value in the gas ladder can move
+# that picture and named the remedy: give the scene headroom. Scene.swift now
+# does, with the pool taking the bottom quarter of the chamber (H = 3P).
+#
+# THE CONTROL IS LIVE, NOT A REMEMBERED NUMBER. `GR_OILFIRE_FULL=1` rebuilds the
+# pre-repair geometry at scene-construction time, and it is bit-identical to
+# f05408c on all 601 VERIFY lines of a 600-step --verify-every 1 run at seeds 1
+# and 7 (counts, mathash and bytehash). It is run below and all four bands are
+# asserted to FAIL under it:
+#
+#                     control (full box)    shipped (headroom)   band
+#     fill                   0.9921               0.2478         [0.05..0.65]
+#     span_fill              0.9937               0.4057         [0.30..0.55]
+#     widest_row                175                   93         [1..150]
+#     med_row                   175                   44         [1..90]
+echo "[oilfire 256, 220 steps] PRD_PARITY 5 -- the gas is not the fuel's outline"
+o=$(run oilfire 256 220 220)
+pm=$(echo "$o" | grep '^PLUME material=smoke')
+band "oilfire plume fill @220 (item)" "$(val "$pm" fill)"       0.05 0.65
+band "oilfire plume span_fill @220"   "$(val "$pm" span_fill)"  0.30 0.55
+band "oilfire plume widest_row @220"  "$(val "$pm" widest_row)"    1  150
+band "oilfire plume med_row @220"     "$(val "$pm" med_row)"       1   90
+
+# ---- garden: the two numbers that discriminate on THIS scene --------------
 # THE ITEM'S OWN ACCEPTANCE NUMBER CANNOT FAIL ON THIS SCENE AND IT IS BANDED
 # ANYWAY, AS A NON-REGRESSION, WITH THE REASON BESIDE IT -- the same treatment
 # item 4's adj_frac got. The item states "smoke cells divided by the area of its
@@ -336,12 +395,14 @@ band "garden front largest"      "$(val "$fr" largest)"   40 2000
 # pre-item build already reads 0.1801: the bounding box is the entire chamber
 # because a handful of smoke cells drift down among the water, while the dense
 # mass is a triangle filling a fifth of it. `near-1.0` is a true description of
-# `oilfire` (0.9932 there) and a false one of `garden`.
+# `oilfire`, where the number DOES gate (the four bands above), and a false one
+# of `garden`. A reader checking only the item's stated criterion should read
+# the oilfire block, not this one.
 #
-# THE TWO THAT DISCRIMINATE ARE BELOW THEM AND BOTH WERE RUN AGAINST THE
-# PRE-ITEM VALUES AND BOTH FIRE. Rebuilding this tree with the two gas rows put
-# back to disp 6 / travel 64 / wander 0 -- which is bit-identical to f05408c on
-# all twelve scenes, checked -- gives:
+# THE TWO THAT DISCRIMINATE ARE BELOW AND BOTH WERE RUN AGAINST THE PRE-ITEM
+# VALUES AND BOTH FIRE. Rebuilding this tree with the two gas rows put back to
+# disp 6 / travel 64 / wander 0 -- which is bit-identical to f05408c on all
+# twelve scenes, checked -- gives:
 #
 #            seed 1                 seed 7
 #   span_fill   0.5808  (>0.52)     0.6066  (>0.52)      both above the ceiling
@@ -350,9 +411,14 @@ band "garden front largest"      "$(val "$fr" largest)"   40 2000
 # against this tree's 0.4267 / 0.4476 and 126 / 116.
 #
 # `widest_row` IS THE LEGIBLE ONE: the garden chamber is 175 cells wide between
-# its walls, so a widest row of 175 is one row of smoke stretching wall to wall
-# with no gap in it. That is the "the chamber was painted grey" picture stated
-# as an integer.
+# its walls (x=40..214 interior), so a widest row of 175 CELLS is one row of
+# smoke stretching wall to wall with no gap in it -- and on the pre-item build
+# it is THREE such rows stacked under the lid, y=53/54/55, each 175 of 175,
+# with nine rows in all touching the right wall and four the left. That is
+# the "the chamber was painted grey" picture stated as an integer. NOTE that
+# widest_row is a COUNT, not a width: at 126 the widest row still SPANS 156 of
+# the 175 columns, at about 81% density. The band discriminates either way, but
+# do not read 126 as "126 cells wide".
 #
 # BOTH BANDS ARE TWO-SIDED. A hull fill that COLLAPSES is as wrong as one that
 # saturates -- it is the homogeneous-haze failure an over-large wander gives
@@ -364,12 +430,40 @@ band "garden plume span_fill @200" "$(val "$pm" span_fill)"   0.30 0.52
 band "garden plume widest_row @200" "$(val "$pm" widest_row)"    1  150
 band "garden plume fill @200 (item)" "$(val "$pm" fill)"      0.05 0.65
 band "garden plume tall @200"       "$(val "$pm" tall)"          1    1
+
+# ---- "the plume thins near the ceiling", banded where it is TRUE ----------
+# THE ITEM'S VISUAL TEXT ASKS THAT THE SMOKE "THIN OUT NEAR THE CEILING" AND AT
+# STEP 200 ON GARDEN IT DOES THE OPPOSITE -- top_row 116, med_row 31. That is
+# not the mechanism failing, it is the CHAMBER: the plume front reaches the roof
+# at about step 140 and by 200 it has been stacking under a sealed lid for sixty
+# steps. A conserved cellular gas has no way to thin except to spread or to
+# decay -- one cell is one cell, there is no dilution -- so a rising gas under a
+# lid MUST accumulate there, and the same reading appears independently on
+# oilfire (top_row 93, med_row 44).
+#
+# WHILE THE FRONT IS STILL IN FREE AIR THE CLAUSE IS TRUE AND LARGELY SO. At
+# step 100 the head of the plume is 1-2 cells against a body median of 36-37,
+# and the twelve rows below the head read 1,2,2,1,1,3,3,4,3,3,5 (seed 7). The
+# band is on THAT reading.
+#
+# IT IS A NON-REGRESSION AND IS LABELLED ONE: the pre-item build reads top_row=2
+# med_row=36 at step 100, so this band would have passed before the work as
+# well. It is here because the item states the clause and an unmeasured clause
+# is how a criterion rots, NOT because it discriminates. What discriminated at
+# the ceiling is widest_row above (175 -> 116).
+echo "[garden 256, 100 steps] PRD_PARITY 5 -- the head is thinner than the body"
+o=$(run garden 256 100 100)
+pm=$(echo "$o" | grep '^PLUME material=smoke')
+band "garden plume top_row @100 (item)" "$(val "$pm" top_row)"   0   12
+band "garden plume med_row @100"        "$(val "$pm" med_row)"  20   60
+
 # THE PLUME MUST STILL CLEAR, which is the other half of item 5. These are the
 # recorded step bounds: smoke's last non-zero step is 348/351 on garden (seeds
-# 1/7) and 477/479 on oilfire, both IDENTICAL to the pre-item build, because the
-# decay budget is a per-cell age and the wander does not touch regB. The two
-# lifetimes therefore needed no re-fit and were not changed; these bands are
-# what stops that staying true by accident.
+# 1/7), IDENTICAL to the pre-item build, because the decay budget is a per-cell
+# age and the wander does not touch regB. The lifetimes therefore needed no
+# re-fit and were not changed; these bands are what stops that staying true by
+# accident. On oilfire the clearance step moved (479 -> 435 at seed 7) because
+# the pool is a quarter the size, not because the decay changed.
 o=$(run garden 256 400 400)
 band "garden smoke @400 (cleared)" "$(echo "$o" | grep '^VERIFY step=400 ' | grep -oE ' smoke=[0-9]+' | head -1 | cut -d= -f2)" 0 0
 o=$(run oilfire 256 500 500)
@@ -429,6 +523,36 @@ else
     echo "  CONTROL FAILED: --disp-reach 16 still levelled the tank" >&2
     echo "  (spread=$ctl_spread), so the levelling assertion is not measuring" >&2
     echo "  the reach and cannot catch it regressing." >&2
+    fail=1
+fi
+
+# CONTROL 3: the four oilfire PLUME bands must reject the picture the item
+# calls WRONG.
+#
+# `GR_OILFIRE_FULL=1` restores the pre-repair oilfire geometry -- the oil pool
+# filled to the underside of the lid -- at scene-construction time, and that
+# geometry is bit-identical to f05408c (all 601 VERIFY lines of a 600-step
+# --verify-every 1 run, both seeds, counts and both hashes). It is the exact
+# picture PRD_PARITY item 5 names as its worse example, so all four bands above
+# must fail on it. If any of them passes, they are not measuring "the gas is the
+# fuel's outline" and their green readings mean nothing.
+echo
+ctl_pm=$(GR_OILFIRE_FULL=1 "$BIN" --verify --scheme propose-commit --scene oilfire \
+            --size 256 --steps 220 --seed "$SEED" --verify-every 220 2>&1 \
+         | grep '^PLUME material=smoke')
+ctl_hits=0
+for probe in "fill 0.05 0.65" "span_fill 0.30 0.55" "widest_row 1 150" "med_row 1 90"; do
+    set -- $probe
+    cv=$(val "$ctl_pm" "$1")
+    awk "BEGIN{exit !($cv >= $2 && $cv <= $3)}" || ctl_hits=$((ctl_hits + 1))
+done
+echo "  full-box oilfire: fill=$(val "$ctl_pm" fill) span_fill=$(val "$ctl_pm" span_fill) widest_row=$(val "$ctl_pm" widest_row) med_row=$(val "$ctl_pm" med_row)"
+if [ "$ctl_hits" -eq 4 ]; then
+    echo "  the full box fails 4/4 plume bands                          ok"
+else
+    echo "  CONTROL FAILED: the pre-repair full-box oilfire passed" >&2
+    echo "  $((4 - ctl_hits)) of the 4 plume bands, so those bands do not" >&2
+    echo "  measure whether the gas is still the fuel's outline." >&2
     fail=1
 fi
 

@@ -159,6 +159,9 @@ struct Options {
       GR_REGION=x,y,w,h  Interior region for both dumps
       GR_SEAL_SHRINK=n   Positive control: shrink the radius the vessel LEAK
                          check treats as sealed. MUST report escaped > 0.
+      GR_OILFIRE_FULL=1  Positive control: build `oilfire` with its pool filled
+                         to the lid, the pre-PRD_PARITY-5 geometry. MUST fail
+                         the four oilfire PLUME bands.
 
     EXAMPLES
       granular                                       # window, 2048^2, physics on

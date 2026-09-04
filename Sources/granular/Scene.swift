@@ -66,9 +66,13 @@ import GranularShaderTypes
 ///              the melt back-edge is the only reaction that can fire.
 ///              Measures the stone + steam reaction (PRD criterion 7).
 ///
-///   oilfire    A connected body of oil in a sealed stone box with a small
-///              ignition source buried in it. Measures fire spread and burnout
-///              (PRD criterion 8).
+///   oilfire    A pool of oil in the bottom quarter of a sealed stone box,
+///              with an ignition block resting on its surface and three times
+///              the pool's volume of headroom above it. Measures fire spread
+///              and burnout (PRD criterion 8) and, because the gas has
+///              somewhere to go, whether combustion reads as a fire rather
+///              than a recolour (PRD_PARITY 5). `GR_OILFIRE_FULL=1` restores
+///              the pre-headroom full box as a positive control.
 ///
 ///   garden     A plant bed with a water reservoir draining into it and an
 ///              ignition source at the far end. Measures growth and burning
@@ -797,23 +801,52 @@ enum Scene {
     }
 
     // -----------------------------------------------------------------------
-    //  oilfire -- spread and burnout.
+    //  oilfire -- spread and burnout, with HEADROOM over the pool.
     //
-    //  THE BOX IS FULL TO THE LID, AND THAT IS NOT DECORATION. A reaction is a
-    //  FAILED MOVE (PRINCIPLES 5): the kernel only probes its neighbours for a
-    //  reaction row once every rung of the ladder has been refused. FIRE is a
-    //  riser and OIL is DENSER than fire, so a fire cell inside an oil body can
-    //  always rise -- it moves, so it never probes, so it never ignites
-    //  anything. Fire only becomes reactive when it is genuinely stuck.
+    //  THE POOL IS A POOL, NOT A FULL BOX, AND THAT IS THE WHOLE POINT OF THIS
+    //  SCENE'S SHAPE. It used to fill the chamber to the underside of the lid.
+    //  That made a good ignition story and a useless picture: 175 x 186 = 32550
+    //  interior cells holding 32534 oil, so the box was 99.95 % fuel, and since
+    //  combustion is 1:1 (PRD_PARITY item 3) the burn produced ~32500 smoke
+    //  cells in a 32550-cell sealed box. A gas in a box that full never has a
+    //  free rung of ANY kind, so it never reaches the dispersion scan, the
+    //  wander byte, the momentum bits or the diagonals -- and PLUME read
+    //  fill=0.9921 span_fill=0.9937 widest_row=175 at step 220, i.e. the smoke
+    //  was exactly the silhouette of the oil it replaced. PRD_PARITY item 5
+    //  names that picture as its worse example and GAPS.md D9 established that
+    //  NOTHING in the gas ladder can fix it, because the arithmetic of a full
+    //  box denies the ladder its input. D9's remedy (a) is this edit.
     //
-    //  Filling the box to the ceiling makes exactly that happen: the ignition
-    //  cell rises to the underside of the stone lid, where up / up-left /
-    //  up-right are non-displaceable stone and both laterals are oil rather
-    //  than void. Stuck -> probe -> the (FIRE, FLAMMABLE) row fires on the oil
-    //  below it, and the burn front walks down through the body.
+    //  THE POOL DEPTH IS SET BY A RATIO, NOT BY EYE, and the ratio is stated
+    //  before the picture is looked at. Combustion is 1:1, so a pool of P cells
+    //  makes at most P cells of smoke, and the smoke lifetime (230 steps)
+    //  outlasts the burn, so essentially all of it exists at once. If the free
+    //  space above the pool is H, the densest the chamber can ever get is
+    //  P / (P + H). THE POOL TAKES THE BOTTOM QUARTER OF THE CHAMBER, i.e.
+    //  H = 3P and that bound is 0.25 -- three times as much room as there is
+    //  fuel. Swept over H = 5P / 3P / 2P (pool 1/6, 1/4, 1/3 of the chamber),
+    //  PLUME at step 220 reads span_fill 0.3443 / 0.4057 / 0.4635 and
+    //  widest_row 78 / 93 / 105, so the relation predicts the picture
+    //  monotonically and 3P is the value that keeps the fire front large enough
+    //  to remain the fitting instrument for PRD_PARITY items 3 and 4 (peak fire
+    //  151 / 241 / 323 cells) while the gas still reads as a plume.
+    //
+    //  IGNITION STILL HAS TO BE A FAILED MOVE (PRINCIPLES 5), AND WITH A FREE
+    //  SURFACE THE STUCK PARTNER IS THE OIL, NOT THE FIRE. The old scene worked
+    //  the other way: fire packed against the lid could not rise, so it probed
+    //  and the (FIRE, FLAMMABLE) row fired. A fire cell resting on an open pool
+    //  rises away immediately and never probes at all. What lights this pool is
+    //  the OTHER half of that pair -- (FLAMMABLE, FIRE) -- because a surface oil
+    //  cell IS stuck: down and both down-diagonals are its own equal-density
+    //  material, both laterals likewise, and up is not a rung for a faller. It
+    //  probes on every step, and the ignition block gives it two or three FIRE
+    //  neighbours, which the clustering column (255) turns into certainty.
+    //  THIS IS WHY BOTH DIRECTIONS OF A CONTACT PAIR EXIST -- Materials.h says
+    //  so in the abstract; this scene is the concrete case.
     //
     //  If this scene reports no spread, that is a statement about the TABLE
-    //  (fire's density relative to its fuel), not about the scene.
+    //  (fire's density relative to its fuel, and the (FLAMMABLE, FIRE) row's
+    //  p and clustering), not about the scene.
     // -----------------------------------------------------------------------
 
     private static func oilfire(_ c: Canvas) {
@@ -833,11 +866,30 @@ enum Scene {
 
         let ix0 = bx0 + wall, ix1 = bx1 - wall
         let iy0 = boxTop + wall
-        c.rect(ix0, iy0, ix1, floorY, GR_OIL)
 
-        // One ignition point, at the far left, packed against the lid.
+        // THE POSITIVE CONTROL FOR THIS SCENE'S OWN SHAPE. `GR_OILFIRE_FULL=1`
+        // restores the pre-headroom geometry exactly -- pool to the underside
+        // of the lid, ignition packed against it -- so scenes-regress.sh can
+        // WATCH the plume bands below fail instead of taking a past agent's
+        // word that they can. Read once, at construction; with the variable
+        // unset this is the shipped scene bit for bit.
+        let full = (ProcessInfo.processInfo.environment["GR_OILFIRE_FULL"] ?? "0") != "0"
+
+        // The pool fills the bottom QUARTER of the chamber; the rest is
+        // headroom for the gas the burn makes.
+        let chamberH = floorY - iy0
+        let poolH = full ? chamberH : max(4, chamberH / 4)
+        let oilTop = floorY - poolH
+        c.rect(ix0, oilTop, ix1, floorY, GR_OIL)
+
+        // One ignition block at the far left, RESTING ON the oil surface --
+        // or, under the control, packed against the lid as it used to be.
         let ig = max(2, n / 64)
-        c.rect(ix0, iy0, ix0 + ig, iy0 + ig, GR_FIRE)
+        if full {
+            c.rect(ix0, iy0, ix0 + ig, iy0 + ig, GR_FIRE)
+        } else {
+            c.rect(ix0, oilTop - ig, ix0 + ig, oilTop, GR_FIRE)
+        }
     }
 
     // -----------------------------------------------------------------------
