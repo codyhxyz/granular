@@ -11,6 +11,18 @@ struct PassSpec {
     let defaultThreadgroup: (w: Int, h: Int)
     /// Swap the src/dst grids after this pass completes.
     let swapAfter: Bool
+    /// Swap the medium's ping-pong pair after this pass completes.
+    let swapFieldAfter: Bool
+
+    init(function: String, threads: @escaping (Int) -> MTLSize,
+         defaultThreadgroup: (w: Int, h: Int),
+         swapAfter: Bool, swapFieldAfter: Bool = false) {
+        self.function = function
+        self.threads = threads
+        self.defaultThreadgroup = defaultThreadgroup
+        self.swapAfter = swapAfter
+        self.swapFieldAfter = swapFieldAfter
+    }
 }
 
 enum Scheme: String, CaseIterable {
@@ -78,6 +90,12 @@ enum Scheme: String, CaseIterable {
         let perBlock: (Int) -> MTLSize = { n in
             MTLSize(width: n / 2 + 1, height: n / 2 + 1, depth: 1)
         }
+        // ONE THREAD PER FIELD CELL, over the interior only. 4:1, so 2048^2
+        // dispatches 512^2 -- 1/16th the threads of a per-cell pass.
+        let perField: (Int) -> MTLSize = { n in
+            let c = (n + Grid.fieldRatio - 1) / Grid.fieldRatio
+            return MTLSize(width: c, height: c, depth: 1)
+        }
 
         switch self {
         case .null:
@@ -94,11 +112,24 @@ enum Scheme: String, CaseIterable {
                              defaultThreadgroup: (32, 2), swapAfter: doubleBuffer)]
 
         case .proposeCommit:
+            // THE PASS ORDER IS THE CONTRACT, not a convenience. propose and
+            // commit both evaluate the move ordering over the SAME immutable
+            // inputs (L1), and the medium is now one of those inputs, so the
+            // field advance must be STRICTLY AFTER COMMIT AND STRICTLY BEFORE
+            // THE NEXT PROPOSE. The whole list is encoded into one
+            // MTLComputeCommandEncoder with dispatchType .serial, so Metal's
+            // implicit inter-dispatch barrier is the separation. See the header
+            // block of Kernels/Field.metal.
             return [
                 PassSpec(function: "propose_step", threads: perCell,
                          defaultThreadgroup: (32, 16), swapAfter: false),
                 PassSpec(function: "commit_step", threads: perCell,
                          defaultThreadgroup: (32, 8), swapAfter: true),
+                PassSpec(function: "field_reduce", threads: perField,
+                         defaultThreadgroup: (32, 8), swapAfter: false),
+                PassSpec(function: "field_advance", threads: perField,
+                         defaultThreadgroup: (32, 8), swapAfter: false,
+                         swapFieldAfter: true),
             ]
         }
     }

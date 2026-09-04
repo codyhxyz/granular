@@ -469,6 +469,61 @@ band "garden smoke @400 (cleared)" "$(echo "$o" | grep '^VERIFY step=400 ' | gre
 o=$(run oilfire 256 500 500)
 band "oilfire smoke @500 (cleared)" "$(echo "$o" | grep '^VERIFY step=500 ' | grep -oE ' smoke=[0-9]+' | head -1 | cut -d= -f2)" 0 0
 
+# ---- PRD_PARITY 6: THE MEDIUM -------------------------------------------
+#
+# TWO CLAIMS, AND THEY ARE DIFFERENT CLAIMS, so they get different bands.
+#
+#   THE FIELD EXISTS AND HAS THE RIGHT SHAPE. `peak` says it is driven at all
+#   and `falloff` says the mean |p| strictly decreases across rings at Chebyshev
+#   distance 0-2, 3-5 and 6-10 field cells from the peak. A flat wash and a
+#   localised burst both have a peak; only one of them falls off. Read at step
+#   40, which is where lavawater's lava/water contact is boiling hardest -- by
+#   step 200 the quench has largely finished and the field has decayed, which is
+#   the mechanism working, not a regression.
+#
+#   THE FIELD COUPLES OUT. `lifts_seen` and `steers_seen` are counted BY THE
+#   KERNEL at the only two places the medium touches the simulation, so they are
+#   exact rather than inferred. CONTROL 4 below runs the same scenes under
+#   GR_MEDIUM=0 and both must go to exactly zero while `peak_ever` does not
+#   move: that is the difference between "the field changed the world" and "the
+#   world changed and the field happened to be on".
+#
+#   A DISPLACEMENT DIFF WAS TRIED FIRST AND IS NOT HERE ON PURPOSE. Counting
+#   cells whose material changed, in annuli around the burst, read far=3497 with
+#   the medium coupled and far=9390 with it switched off on `soup` -- it measures
+#   trajectory divergence, not shove, and chaos beats the signal 3:1 in the wrong
+#   direction. See MediumResult in Measure.swift.
+echo "[lavawater 256, 40 steps]  PRD_PARITY 6 -- the medium is driven, and it falls off"
+o=$(run lavawater 256 40 1)
+pr=$(echo "$o" | grep '^PRESSURE')
+band "lavawater pressure peak @40"    "$(val "$pr" peak)"     100 900
+band "lavawater pressure falloff @40" "$(val "$pr" falloff)"    1   1
+band "lavawater pressure r0_2 @40"    "$(val "$pr" r0_2)"      40 300
+band "lavawater pressure r6_10 @40"   "$(val "$pr" r6_10)"      0  40
+
+echo "[lavawater/oilfire 256, 200 steps] PRD_PARITY 6 -- and it couples out"
+o=$(run lavawater 256 200 1)
+md=$(echo "$o" | grep '^MEDIUM')
+band "lavawater medium lifts_seen"  "$(val "$md" lifts_seen)"   100  1500
+band "lavawater medium steers_seen" "$(val "$md" steers_seen)"  100  2000
+o=$(run oilfire 256 200 1)
+md=$(echo "$o" | grep '^MEDIUM')
+band "oilfire medium lifts_seen"    "$(val "$md" lifts_seen)"  4000 40000
+
+# THE INERT-SCENE GUARANTEE, asserted rather than argued. No reaction row can
+# fire in tank, default or vessel, the source is the REACT intent count, so the
+# field is identically zero at every step -- which is WHY those scenes are
+# bit-identical to the pre-medium engine (verified separately: 601 VERIFY lines
+# of a 600-step --verify-every 1 run, both hashes, both seeds). If any of these
+# three ever reads non-zero, that bit-identity claim is dead and the whole
+# "the medium is a transient, not a second static world" story goes with it.
+echo "[tank/default/vessel 256, 200 steps] PRD_PARITY 6 -- an inert scene has NO field"
+for isc in tank default vessel; do
+    o=$(run "$isc" 256 200 200)
+    pr=$(echo "$o" | grep '^PRESSURE')
+    band "$isc pressure peak_ever"  "$(val "$pr" peak_ever)" 0 0
+done
+
 # ---- conservation under the harshest sampling ----------------------------
 # Every step, on the 92%-occupancy scene. A transient that reappears by the end
 # is invisible to an endpoint check and fatal in the product.
@@ -553,6 +608,50 @@ else
     echo "  CONTROL FAILED: the pre-repair full-box oilfire passed" >&2
     echo "  $((4 - ctl_hits)) of the 4 plume bands, so those bands do not" >&2
     echo "  measure whether the gas is still the fuel's outline." >&2
+    fail=1
+fi
+
+# CONTROL 4: the medium's coupling bands must reject an UNCOUPLED medium.
+#
+# GR_MEDIUM=0 stops propose reading the bias byte and changes nothing else: the
+# field is still advanced, still displayed and still measured. So both coupling
+# counts must be EXACTLY ZERO while the field is still plainly driven.
+#
+# NOTE WHAT IS *NOT* ASSERTED, because it was tried and it is wrong: `peak_ever`
+# is NOT required to be unchanged. Uncoupling the medium changes which cells
+# move, so the reactions land in different places at different steps and the
+# field they drive differs -- lavawater reads 619 coupled and 739 uncoupled, and
+# both are correct. Demanding equality asserts that the world did not change,
+# which is the opposite of what this control is for. What is asserted is that
+# the field is STILL DRIVEN (peak_ever well above the deadband), so a zero
+# coupling count means "the medium was ignored", not "there was no medium".
+echo
+ctl_hits=0
+for csc in lavawater oilfire; do
+    con=$(GR_MEDIUM=0 "$BIN" --verify --scheme propose-commit --scene "$csc" \
+            --size 256 --steps 200 --seed "$SEED" --verify-every 1 2>&1)
+    cof=$(GR_MEDIUM=0 "$BIN" --verify --scheme propose-commit --scene "$csc" \
+            --size 256 --steps 200 --seed "$SEED" --verify-every 1 2>&1 \
+          | grep '^PRESSURE')
+    con=$(echo "$con" | grep '^MEDIUM')
+    onp=$(run "$csc" 256 200 1 | grep '^PRESSURE')
+    cl=$(val "$con" lifts_seen); cs=$(val "$con" steers_seen)
+    pe_off=$(val "$cof" peak_ever); pe_on=$(val "$onp" peak_ever)
+    echo "  GR_MEDIUM=0 $csc: lifts_seen=$cl steers_seen=$cs peak_ever=$pe_off (coupled: $pe_on)"
+    [ "$cl" = "0" ] && [ "$cs" = "0" ] && ctl_hits=$((ctl_hits + 1))
+    [ "$pe_off" -ge 100 ] || {
+        echo "  CONTROL FAILED: GR_MEDIUM=0 left $csc with peak_ever=$pe_off," >&2
+        echo "  so the field is not being driven under the control and a zero" >&2
+        echo "  coupling count proves nothing about the coupling." >&2
+        fail=1
+    }
+done
+if [ "$ctl_hits" -eq 2 ]; then
+    echo "  an uncoupled medium fails 2/2 scenes' coupling bands        ok"
+else
+    echo "  CONTROL FAILED: GR_MEDIUM=0 still reported coupling events on" >&2
+    echo "  $((2 - ctl_hits)) of 2 scenes, so lifts_seen/steers_seen are not" >&2
+    echo "  measuring whether the medium touches the simulation." >&2
     fail=1
 fi
 

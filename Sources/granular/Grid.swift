@@ -52,6 +52,28 @@ final class Grid {
     /// 16 uints the kernels may bump for their own instrumentation.
     let debug: MTLBuffer
 
+    // ---- THE MEDIUM (Kernels/Field.metal) ---------------------------------
+    /// INTERIOR field cells per axis, 4:1 against the world.
+    let coarse: Int
+    /// PADDED field cells per row: `coarse + 2`. The ring is never written and
+    /// is therefore permanently zero -- which the field kernels' branch-free
+    /// 3x3 stencil rests on, so it must stay that way. `.storageModeShared`
+    /// allocations come back zeroed from the OS, which is the whole of the
+    /// initialisation: there is no field-clearing pass anywhere.
+    let cstride: Int
+    /// fields[0] and fields[1] ping-pong, indexed by `fieldCurrent`.
+    private(set) var fields: [MTLBuffer]
+    /// The 16:1 reduction (obstruction + divergence source), rebuilt each step.
+    let fieldSrc: MTLBuffer
+    /// The quantised push, one byte per field cell. THE ONLY THING THE
+    /// SIMULATION KERNEL READS FROM THE MEDIUM. Single-buffered on purpose:
+    /// within a step the field advance is the only writer and propose (of the
+    /// NEXT step) is the only reader, and the two are separated by the serial
+    /// encoder's inter-dispatch barrier.
+    let fieldBias: MTLBuffer
+
+    private(set) var fieldCurrent: Int = 0
+
     private(set) var current: Int = 0
 
     var src: MTLBuffer { grids[current] }
@@ -71,7 +93,15 @@ final class Grid {
         // stride cells must satisfy: stride % alignR8 == 0  (intent row bytes)
         //                        and (stride * 4) % alignRGBA == 0 (grid row bytes)
         let needRGBA = max(1, alignRGBA / gcd(alignRGBA, Grid.cellBytes))
-        let unit = alignR8 / gcd(alignR8, needRGBA) * needRGBA        // lcm
+        var unit = alignR8 / gcd(alignR8, needRGBA) * needRGBA        // lcm
+        // ...AND A MULTIPLE OF THE MEDIUM'S 4:1 REDUCTION RATIO. field_reduce
+        // gathers four consecutive cells as one uint4 and four intent bytes as
+        // one uint, which is what keeps that pass inside its budget; both need
+        // the block's row start to be a multiple of four cells, and that start
+        // is (y + halo) * stride + halo + 4*cx. `halo` is constrained to a
+        // multiple of four in Options.validate; `stride` is constrained here.
+        let ratio = Grid.fieldRatio
+        unit = unit / gcd(unit, ratio) * ratio                        // lcm again
         let rowStride = ((w + unit - 1) / unit) * unit
 
         self.size = size
@@ -129,6 +159,21 @@ final class Grid {
         }
         dbg.label = "debug"
 
+        // ---- the medium ---------------------------------------------------
+        let cc  = (size + Grid.fieldRatio - 1) / Grid.fieldRatio
+        let cst = cc + 2
+        let fieldBytes = cst * cst * 8          // GRField is four int16s
+        let fa = try makeBuffer("field.A", fieldBytes)
+        let fb = try makeBuffer("field.B", fieldBytes)
+        let fs = try makeBuffer("field.src", cst * cst * 4)   // GRFieldSrc
+        let fbi = try makeBuffer("field.bias", cst * cst)
+
+        self.coarse = cc
+        self.cstride = cst
+        self.fields = [fa, fb]
+        self.fieldSrc = fs
+        self.fieldBias = fbi
+
         self.grids = [a, b]
         self.intent = intentBuf
         self.debug = dbg
@@ -139,7 +184,26 @@ final class Grid {
         self.intentTexture = try view(intentBuf, "intent.tex", .r8Uint, rowStride)
     }
 
+    /// World cells per field cell, per axis. Mirrors GR_FIELD_RATIO.
+    static let fieldRatio = 1 << Int(GR_FIELD_SHIFT)
+
     func swap() { current ^= 1 }
+    func swapField() { fieldCurrent ^= 1 }
+
+    var field: MTLBuffer { fields[fieldCurrent] }
+
+    /// Zero-copy CPU view of the live field, as (p, vx, vy, pad) int16 quads.
+    /// Unified memory, exactly like `liveCells()`.
+    func liveField() -> UnsafePointer<Int16> {
+        UnsafePointer(fields[fieldCurrent].contents()
+            .bindMemory(to: Int16.self, capacity: cstride * cstride * 4))
+    }
+
+    /// Q8 pressure of INTERIOR field cell (cx, cy). Mirror of gr_field_index().
+    func pressure(_ cx: Int, _ cy: Int) -> Int {
+        guard cx >= 0, cy >= 0, cx < coarse, cy < coarse else { return 0 }
+        return Int(liveField()[((cy + 1) * cstride + (cx + 1)) * 4])
+    }
 
     func zeroDebugCounters() {
         memset(debug.contents(), 0, MemoryLayout<UInt32>.stride * 16)
@@ -162,7 +226,8 @@ final class Grid {
     }
 
     func uniforms(step: UInt64, pass: Int, seed: UInt32, chainDepth: Int,
-                  dispReach: Int, doubleBuffer: Bool) -> GRUniforms {
+                  dispReach: Int, doubleBuffer: Bool,
+                  medium: Bool = true, instrument: Bool = false) -> GRUniforms {
         GRUniforms(
             width:      UInt32(width),
             height:     UInt32(height),
@@ -189,7 +254,11 @@ final class Grid {
             // invariance is unaffected (the clamp is against `size`, not against
             // the padded edge).
             dispReach:  UInt32(dispReach),
-            flags:      doubleBuffer ? UInt32(GR_FLAG_DOUBLE_BUFFER) : 0
+            flags:      doubleBuffer ? UInt32(GR_FLAG_DOUBLE_BUFFER) : 0,
+            coarse:     UInt32(coarse),
+            cstride:    UInt32(cstride),
+            medium:     (medium ? UInt32(GR_MEDIUM_ON) : 0)
+                      | (instrument ? UInt32(GR_MEDIUM_COUNT) : 0)
         )
     }
 }

@@ -23,6 +23,11 @@ final class Simulator {
     let chainDepth: Int
     let dispReach: Int
     let doubleBuffer: Bool
+    /// Does the medium BIAS the ladder? The field is advanced and displayed
+    /// either way; this is the positive control for every claim about coupling.
+    let medium: Bool
+    /// See Options.instrument.
+    let instrument: Bool
     let passes: [CompiledPass]
 
     /// Monotonic sub-step counter. Reaches the kernels as u.stepLo / u.stepHi,
@@ -40,6 +45,8 @@ final class Simulator {
         // binding constraint on levelling. See GRUniforms.dispReach.
         self.dispReach  = opts.dispReach > 0 ? opts.dispReach : opts.size
         self.doubleBuffer = opts.scheme.usesDoubleBuffer(forced: opts.doubleBuffer)
+        self.medium = opts.medium
+        self.instrument = opts.instrument
 
         let tgOverride = threadgroupOverride ?? opts.threadgroup
         var compiled: [CompiledPass] = []
@@ -68,9 +75,16 @@ final class Simulator {
         enc.setBuffer(grid.intent,        offset: 0, index: 2)
         var u = grid.uniforms(step: step, pass: passIndex, seed: seed,
                               chainDepth: chainDepth, dispReach: dispReach,
-                              doubleBuffer: doubleBuffer)
+                              doubleBuffer: doubleBuffer, medium: medium,
+                              instrument: instrument)
         enc.setBytes(&u, length: MemoryLayout<GRUniforms>.stride, index: 3)
         enc.setBuffer(grid.debug, offset: 0, index: 4)
+        // THE MEDIUM. Bound on every dispatch of every scheme, like everything
+        // else in the binding contract (GranularCommon.h).
+        enc.setBuffer(grid.fields[grid.fieldCurrent],     offset: 0, index: 5)
+        enc.setBuffer(grid.fields[1 - grid.fieldCurrent], offset: 0, index: 6)
+        enc.setBuffer(grid.fieldSrc,                      offset: 0, index: 7)
+        enc.setBuffer(grid.fieldBias,                     offset: 0, index: 8)
 
         enc.setTexture(grid.gridTextures[srcIdx], index: 0)
         enc.setTexture(grid.gridTextures[dstIdx], index: 1)
@@ -91,6 +105,7 @@ final class Simulator {
                 bind(enc, pass: pass, passIndex: pi)
                 enc.dispatchThreads(pass.threads, threadsPerThreadgroup: pass.threadgroup)
                 if pass.spec.swapAfter { grid.swap() }
+                if pass.spec.swapFieldAfter { grid.swapField() }
             }
             step &+= 1
         }
@@ -118,6 +133,7 @@ final class Simulator {
                 enc.dispatchThreads(pass.threads, threadsPerThreadgroup: pass.threadgroup)
                 enc.endEncoding()
                 if pass.spec.swapAfter { grid.swap() }
+                if pass.spec.swapFieldAfter { grid.swapField() }
             }
             step &+= 1
         }

@@ -16,6 +16,10 @@
 //    buffer(2)   device uchar*         intent   scratch, ONE BYTE per cell
 //    buffer(3)   constant GRUniforms&  u
 //    buffer(4)   device atomic_uint*   dbg      16 counters, zeroed each step
+//    buffer(5)   device const GRField* fieldA   THE MEDIUM, read  (see below)
+//    buffer(6)   device GRField*       fieldB   THE MEDIUM, write
+//    buffer(7)   device GRFieldSrc*    fsrc     the 16:1 reduction, per field cell
+//    buffer(8)   device uchar*         fbias    the quantised push, per field cell
 //
 //    texture(0)  texture2d<uint, access::read_write>   srcTex     rgba8Uint
 //    texture(1)  texture2d<uint, access::read_write>   dstTex     rgba8Uint
@@ -68,6 +72,20 @@
 //      impossible
 //    * you need zero bounds branches in the hot path
 //  Do not write into the halo. Nothing checks, but a checksum will drift.
+//
+//  ==========================================================================
+//  THE MEDIUM'S GEOMETRY, AND WHY IT IS INDEXED THE WAY IT IS
+//  ==========================================================================
+//  The field is 4:1 (GR_FIELD_SHIFT) against the world, over the INTERIOR only:
+//  field cell (cx, cy) summarises interior world cells
+//  [4cx, 4cx+4) x [4cy, 4cy+4).  u.coarse is the interior edge in field cells
+//  and u.cstride is that PLUS TWO -- a one-cell ring that is never written and
+//  is therefore permanently zero. The ring is what makes the advection's 3x3
+//  read footprint in bounds with no branch, and it acts as a fixed zero
+//  boundary, which is the right physics for "the world ends here".
+//
+//  INDEXED ON INTERIOR COORDINATES, exactly like the hash. --halo therefore
+//  cannot move a single bit of the field, which is a non-negotiable.
 //
 //  Y GROWS DOWNWARD. Gravity is +y. Row 0 is the top of the world.
 //  A material with `rises` set has its OWN vertical sign flipped; see
@@ -202,6 +220,22 @@ inline uint2 gr_block_origin(constant GRUniforms &u, uint2 gid, uint ox, uint oy
 
 inline uint gr_phase_ox(constant GRUniforms &u) { return u.phase & 1u; }
 inline uint gr_phase_oy(constant GRUniforms &u) { return (u.phase >> 1) & 1u; }
+
+// --- the medium's addressing ----------------------------------------------
+
+/// Index of FIELD cell (cx, cy), where cx, cy are INTERIOR field coordinates in
+/// [0, u.coarse). The +1 skips the permanently-zero ring, so cx = -1 and
+/// cx = u.coarse are legal and read as zero -- which is what lets the advection
+/// and the Jacobi stencil be branch-free at the edge of the world.
+inline uint gr_field_index(constant GRUniforms &u, int cx, int cy) {
+    return (uint)((cy + 1) * (int)u.cstride + (cx + 1));
+}
+
+/// The field cell an INTERIOR world coordinate falls in.
+inline uint gr_field_of_cell(constant GRUniforms &u, uint2 gid) {
+    return gr_field_index(u, (int)(gid.x >> (uint)GR_FIELD_SHIFT),
+                             (int)(gid.y >> (uint)GR_FIELD_SHIFT));
+}
 
 // --- cell field accessors -------------------------------------------------
 //

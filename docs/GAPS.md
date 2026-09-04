@@ -373,6 +373,17 @@ generate **no** hydrostatic pressure, do not level via pressure, and its opt-in
 equalisation mode is developer-described as "very very laggy" and shipped a mass bug.
 If that want ever arrives, file it as its own item; do not resurrect it under this one.
 
+**That want arrived and SHIPPED as its own item (PRD_PARITY P6): `Kernels/Field.metal`.**
+A 4:1 fixed-point coarse pressure/velocity field, advected once and relaxed once per step,
+sourced from the `GR_K_REACT` intent bytes, coupled out as a quantised **sign per axis with
+a deadband** into the dispersion branch plus one against-gravity rung above a threshold.
++0.242 ms on `soup` (260 → 245 steps/s at 2048²). Read that file's header before assuming
+anything about it, and in particular: **it does not level water, it contains no hydrostatic
+term, and a settled pond has a field of exactly zero.** `tank`, `default`, `pile`,
+`tankoil`, `layers` and `vessel` are bit-identical to the pre-medium engine over 601 VERIFY
+lines at two seeds, because no reaction row can fire in them, so their field never leaves
+zero — which is asserted as three bands in `scenes-regress.sh`, not merely argued here.
+
 **D2 — Ballistic particle layer (splash, ejecta, arcs). Effort: large.** PRINCIPLES §11
 and heuristics #12/#23 (power 5). No splash requirement exists yet and the cell format does
 not foreclose it. Correct shape when wanted: a separate fixed-capacity buffer beside the

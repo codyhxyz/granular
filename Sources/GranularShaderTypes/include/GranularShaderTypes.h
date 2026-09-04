@@ -15,10 +15,12 @@
 #ifdef __METAL_VERSION__
     #define GR_UINT uint
     #define GR_U8   uchar
+    #define GR_I16  short
 #else
     #include <stdint.h>
     #define GR_UINT uint32_t
     #define GR_U8   uint8_t
+    #define GR_I16  int16_t
 #endif
 
 // ===========================================================================
@@ -449,8 +451,100 @@ typedef struct {
                         // Only dispersion class 7 reads it; every other class is
                         // an absolute distance in cells and stays one.
     GR_UINT flags;      // see GR_FLAG_* below
+
+    // --- THE MEDIUM (the coarse pressure field; see Kernels/Field.metal) ---
+    GR_UINT coarse;     // INTERIOR coarse cells per axis = ceil(size / 4)
+    GR_UINT cstride;    // PADDED coarse cells per row = coarse + 2. The ring is
+                        // never written and is therefore permanently zero, which
+                        // is what makes the 3x3 read footprint in bounds without
+                        // a single branch. ALWAYS index with gr_field_index().
+    GR_UINT medium;     // GR_MEDIUM_* bits. The field is advanced and displayed
+                        // whatever this holds; these bits only decide whether
+                        // propose READS it, and whether the coupling is counted.
 } GRUniforms;
 
 #define GR_FLAG_DOUBLE_BUFFER 1   // set when src and dst are DIFFERENT buffers
+
+// ===========================================================================
+//  THE MEDIUM -- A COARSE FIXED-POINT PRESSURE / VELOCITY FIELD
+// ===========================================================================
+//
+//  4:1 against the cell grid: one field cell per 4x4 block of world cells, so
+//  2048^2 interior is 512^2 field cells. Per field cell: an int16 Q8 pressure
+//  and an int16 Q8 velocity pair, double-buffered. 8 bytes x 512^2 x 2 = 4.2 MB.
+//
+//  FIXED-POINT INTEGERS, NEVER FLOATS, AND THAT IS THE WHOLE DETERMINISM
+//  ARGUMENT. Integer addition is associative and integer division truncates
+//  toward zero by definition, so no reordering, no threadgroup shape, no halo
+//  thickness and no driver-level instruction contraction (an FMA folded out of
+//  a multiply-add is the classic one) can change a bit. Q8 means the stored
+//  integer is the real value times 256.
+//
+//  THE BILINEAR SAMPLE IS DONE BY HAND (Field.metal). A hardware sampler's
+//  interpolation precision is implementation-defined -- it is documented as at
+//  least 8 bits of sub-texel precision, not exactly 8 -- so a sampler is a
+//  cross-device determinism hazard even when it is bit-stable on one machine.
+//
+//  WHAT IT IS FOR, stated so nobody reaches for it to fix the wrong thing:
+//  DISTURBANCE, not accuracy, and NOT LEVELLING WATER. TPT liquids generate no
+//  hydrostatic pressure at all and do not level via pressure; `interiorMobile`
+//  (above) is what levels water. This field buys the one thing no local rule
+//  can supply -- a channel that propagates at ~4x the automaton's information
+//  speed, so one part of the scene reacts to another part NOW.
+
+#define GR_FIELD_SHIFT 2                        // 4:1
+#define GR_FIELD_RATIO (1 << GR_FIELD_SHIFT)    // 4
+#define GR_FIELD_CELLS (GR_FIELD_RATIO * GR_FIELD_RATIO)   // 16 world cells
+
+/// Q8 unity. Every scalar below is /256 of the thing it multiplies.
+#define GR_FQ 256
+
+typedef struct {
+    GR_I16 p;    ///< Q8 pressure.
+    GR_I16 vx;   ///< Q8 velocity, +x, in COARSE CELLS PER STEP.
+    GR_I16 vy;   ///< Q8 velocity, +y (downward in world terms).
+    GR_I16 _pad; ///< 8 bytes so a field cell is one aligned short4.
+} GRField;
+
+/// The 16:1 REDUCTION, one entry per field cell, rebuilt every step by a GATHER
+/// (one thread reads its own 16 world cells in fixed index order and sums in
+/// integers -- no atomics, no cross-lane ops, no scatter).
+typedef struct {
+    GR_I16 solid;   ///< how many of the 16 world cells are STATIC matter
+    GR_I16 source;  ///< how many of the 16 hold a GR_K_REACT intent byte
+} GRFieldSrc;
+
+// ---------------------------------------------------------------------------
+//  THE BIAS BYTE -- the ONLY thing the simulation kernel reads from the field.
+// ---------------------------------------------------------------------------
+//  One byte per field cell, written by the field advance, read by propose. The
+//  gradient is quantised to A SIGN PER AXIS WITH A DEADBAND before it crosses
+//  this line, and that is deliberate: it makes the coupling a REORDERING of
+//  rungs the ladder already offers, never a displacement and never a new
+//  legality. `pc_can_enter` is not consulted here and cannot be overridden by
+//  anything here, so the sealed vessel and the density order are safe by
+//  construction, exactly as the momentum bits already are.
+#define GR_PUSH_XR  1   // the medium pushes toward +x
+#define GR_PUSH_XL  2   // ...toward -x
+#define GR_PUSH_YD  4   // ...toward +y (down, in world terms)
+#define GR_PUSH_YU  8   // ...toward -y (up)
+#define GR_PUSH_YSTRONG 16  // |grad p| along y is over the LIFT threshold, so
+                            // the against-gravity rung may be offered
+
+/// u.medium bits.
+///   ON     -- propose reads the bias byte. Clearing it is GR_MEDIUM=0, the
+///             POSITIVE CONTROL for every claim about the medium coupling out:
+///             the field is still advanced, still displayed, still measured,
+///             and every MEDIUM count must go to exactly zero.
+///   COUNT  -- tally the two coupling events into the debug counters. Set only
+///             by --verify, never by --bench: the tally is a device atomic, and
+///             an atomic whose contention scales with a scene's activity has no
+///             business inside a performance claim.
+#define GR_MEDIUM_ON    1
+#define GR_MEDIUM_COUNT 2
+
+/// Debug counter slots the medium owns (buffer(4)).
+#define GR_DBG_LIFT  0   // against-gravity rungs PROPOSED this step
+#define GR_DBG_STEER 1   // dispersion side choices DECIDED by the medium
 
 #endif // GRANULAR_SHADER_TYPES_H

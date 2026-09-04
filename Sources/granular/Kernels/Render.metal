@@ -62,8 +62,18 @@ struct GRCameraBlock {
     float cursorY;
     float brushRadius;    // cells
     float cursorValid;    // >0.5 -> draw the brush ring
-    float _pad;
+    /// VIEW MODE. 0 = material, 1 = THE MEDIUM (see gr_pressure_colour below).
+    /// A float because the block is eight consecutive Float32s and staying
+    /// homogeneous is the whole reason the two sides cannot disagree about
+    /// alignment; it is compared, never arithmetic.
+    float view;
 };
+
+/// WHICH VIEW MODES EXIST. Mirrored by `ViewMode` in Measure.swift, which has
+/// to draw the same picture for GR_PNG= or the documented pre-flight check on
+/// the render path reports a false alarm against a correct renderer.
+#define GR_VIEW_MATERIAL 0
+#define GR_VIEW_PRESSURE 1
 
 struct GRVaryings {
     float4 position [[position]];
@@ -225,10 +235,49 @@ static inline float3 gr_glow_at(texture2d<uint, access::read> grid,
     return g;
 }
 
+// ---------------------------------------------------------------------------
+//  THE PRESSURE VIEW MODE -- PRINCIPLES 1, paid in the same commit.
+// ---------------------------------------------------------------------------
+//  1 says a field whose effects are real and whose state is invisible has
+//  NEGATIVE value: you cannot tell a driven field from a dead one, you cannot
+//  tell a shadow from a gap, and every argument about it becomes an argument
+//  about a number in a log line. The medium moves matter; therefore the medium
+//  is displayable, in the commit that adds it, or it does not ship.
+//
+//  DIVERGING RED / BLUE ABOUT ZERO, on a dark ground, with a SQUARE-ROOT ramp.
+//  Diverging because the quantity is signed and the sign is the whole physics:
+//  red is compression (matter is pushed away), blue is rarefaction (matter is
+//  drawn in). Square-root because the thing being looked at is the FALLOFF, and
+//  a linear ramp spends almost all of its contrast on the peak and renders the
+//  tail -- which is the entire product feature -- as black.
+//
+//  THE NORMALISER IS 512 (2.0 in Q8), which is a PRESENTATION constant and
+//  sits with the other three in this file. It is not the field's range -- the
+//  range is +/-GR_F_CLAMP, sixteen times larger -- it is the value at which the
+//  ramp saturates, chosen so that the quietest driven scene in the repository
+//  (`lavawater`, which peaks in the low hundreds) is legible rather than black.
+//  The loudest (`oilfire`, which reaches the clamp) therefore saturates over its
+//  core, and that is the right trade: a burning chamber IS uniformly pressurised
+//  and the interesting edge is its boundary.
+//
+//  STATIC MATTER IS DRAWN AS ITSELF, dimmed. Without it the obstruction
+//  shadows have nothing to be behind: a dark region next to a bright one is not
+//  evidence of a wall unless you can see the wall.
+static inline float3 gr_pressure_colour(int p, bool solid)
+{
+    if (solid) return float3(0.30, 0.29, 0.28);
+    const float t = clamp(sqrt(abs(float(p)) / 512.0), 0.0, 1.0);
+    const float3 ground = float3(0.055, 0.055, 0.075);
+    const float3 hot    = float3(1.00, 0.35, 0.12);   // compression
+    const float3 cold   = float3(0.22, 0.55, 1.00);   // rarefaction
+    return mix(ground, (p >= 0) ? hot : cold, t);
+}
+
 fragment float4 render_fragment(GRVaryings in [[stage_in]],
                                 texture2d<uint, access::read> grid [[texture(0)]],
                                 constant GRUniforms &u [[buffer(3)]],
-                                constant GRCameraBlock &cam [[buffer(4)]])
+                                constant GRCameraBlock &cam [[buffer(4)]],
+                                device const GRField *field [[buffer(5)]])
 {
     // Anything off the edge of the world. Deliberately darker than EMPTY so the
     // world boundary is legible when zoomed all the way out -- that boundary is
@@ -262,6 +311,13 @@ fragment float4 render_fragment(GRVaryings in [[stage_in]],
             const uint4 raw = grid.read(c);
             const uchar4 b  = uchar4((uchar)raw.x, (uchar)raw.y,
                                      (uchar)raw.z, (uchar)raw.w);
+            if (cam.view > 0.5) {
+                const uint fi = gr_field_of_cell(u, ip);
+                const uint mm = gr_mat(b);
+                acc += gr_pressure_colour((int)field[fi].p,
+                                          !gr_is_void(mm) && gr_ladder(mm) == 0u);
+                continue;
+            }
             float3 cc = gr_cell_colour(b);
             // THE HALO IS COMPUTED ONLY AT 1:1. It is a one-to-two-CELL effect,
             // so at any zoom where a pixel covers more than one cell it is

@@ -44,6 +44,106 @@ struct GridView {
     }
 }
 
+/// Read-only view of THE MEDIUM (Kernels/Field.metal), in INTERIOR field
+/// coordinates. Same unified-memory story as GridView: these are the exact
+/// bytes the field advance wrote, with no readback.
+struct FieldView {
+    let base: UnsafePointer<Int16>
+    /// Interior field cells per axis.
+    let n: Int
+    let cstride: Int
+    /// World cells per field cell.
+    let ratio: Int
+
+    init(_ grid: Grid) {
+        self.base = grid.liveField()
+        self.n = grid.coarse
+        self.cstride = grid.cstride
+        self.ratio = Grid.fieldRatio
+    }
+
+    /// Q8 pressure. Out of range reads as 0, which is exactly what the
+    /// permanently-zero ring holds, so callers need no bounds branch either.
+    @inline(__always) func p(_ cx: Int, _ cy: Int) -> Int {
+        guard cx >= 0, cy >= 0, cx < n, cy < n else { return 0 }
+        return Int(base[((cy + 1) * cstride + (cx + 1)) * 4])
+    }
+    @inline(__always) func vx(_ cx: Int, _ cy: Int) -> Int {
+        guard cx >= 0, cy >= 0, cx < n, cy < n else { return 0 }
+        return Int(base[((cy + 1) * cstride + (cx + 1)) * 4 + 1])
+    }
+    @inline(__always) func vy(_ cx: Int, _ cy: Int) -> Int {
+        guard cx >= 0, cy >= 0, cx < n, cy < n else { return 0 }
+        return Int(base[((cy + 1) * cstride + (cx + 1)) * 4 + 2])
+    }
+}
+
+// ===========================================================================
+//  PRESSURE  --  "is the medium being driven, and does it fall off?"
+// ===========================================================================
+
+/// THE INSTRUMENT FOR PRD_PARITY ITEM 6, and it is deliberately two claims
+/// rather than one, because the item's acceptance is two claims:
+///
+///   * DRIVEN. `peak` is the largest |p| anywhere in the field, in Q8. A field
+///     that is not being driven reads peak=0, and every inert scene in this
+///     repository does read exactly 0 at every step -- which is the same fact
+///     that makes those scenes bit-identical to the pre-medium engine.
+///   * FALLS OFF WITH DISTANCE. `r0_2`, `r3_5`, `r6_10` are mean |p| over the
+///     field cells at those Chebyshev distances from the peak, and `falloff` is
+///     1 only when the three are strictly decreasing. THAT is the difference
+///     between "a bright region centred on the burst falling off with distance"
+///     and a flat wash, and it is the half a still image cannot be trusted for.
+///
+/// A METRIC IS NECESSARY, NEVER SUFFICIENT -- the PNG view mode ships in the
+/// same commit for exactly that reason.
+struct PressureResult {
+    let step: UInt64
+    let peak: Int
+    let peakX: Int          // INTERIOR WORLD coordinate of the peak field cell
+    let peakY: Int
+    let driven: Int         // field cells with |p| >= GR_F_DEAD_HOST
+    let r0_2: Int
+    let r3_5: Int
+    let r6_10: Int
+    let falloff: Bool
+
+    func line() -> String {
+        "PRESSURE step=\(step) peak=\(peak) peak_at=\(peakX),\(peakY) "
+        + "driven=\(driven) r0_2=\(r0_2) r3_5=\(r3_5) r6_10=\(r6_10) "
+        + "falloff=\(falloff ? 1 : 0)"
+    }
+}
+
+/// THE COUPLING COUNTER. `lifts` and `steers` are the two -- and the only two
+/// -- places the medium touches the simulation, tallied by the kernel itself
+/// (GR_MEDIUM_COUNT, --verify only) rather than inferred from the world.
+///
+/// WHY THIS AND NOT A DISPLACEMENT DIFF. The obvious instrument -- snapshot the
+/// world at the burst, count changed cells per annulus later -- was built first
+/// and MEASURED USELESS, which is worth recording so nobody builds it again:
+/// on `soup` it read far=3497 with the medium coupled and far=9390 with it
+/// switched off. It is not measuring shove, it is measuring how far two
+/// trajectories have diverged, and in a reaction-rich scene chaos dominates the
+/// signal by a factor of three IN THE WRONG DIRECTION. This counts the events
+/// themselves: exact, deterministic (an addition of ones), and EXACTLY ZERO
+/// under GR_MEDIUM=0, which is what a positive control has to be.
+///
+/// It says nothing about WHERE the coupling happened. The spatial claim is
+/// PRESSURE's three rings plus the pressure view mode's PNG.
+struct MediumResult {
+    let step: UInt64
+    let lifts: Int
+    let steers: Int
+    let liftsSeen: Int
+    let steersSeen: Int
+
+    func line() -> String {
+        "MEDIUM step=\(step) lifts=\(lifts) steers=\(steers) "
+        + "lifts_seen=\(liftsSeen) steers_seen=\(steersSeen)"
+    }
+}
+
 // ===========================================================================
 //  QUIESCENCE  --  "has the field stopped, and if not, is it CYCLING?"
 // ===========================================================================
@@ -512,6 +612,47 @@ struct CountTrajectory {
 // ===========================================================================
 
 enum Measure {
+
+    /// Mirror of GR_F_DEAD in Kernels/Field.metal. Only the "is this cell being
+    /// driven at all" count uses it, so a drift between the two would blunt a
+    /// number rather than corrupt one -- but keep them equal anyway.
+    static let deadband = 24
+
+    // -- the medium ---------------------------------------------------------
+
+    /// PRESSURE: is the field driven, and does it fall off with distance?
+    /// See PressureResult for what the two halves are for.
+    static func pressure(_ f: FieldView, step: UInt64) -> PressureResult {
+        var peak = 0, px = 0, py = 0, driven = 0
+        for cy in 0..<f.n {
+            for cx in 0..<f.n {
+                let a = abs(f.p(cx, cy))
+                if a >= deadband { driven += 1 }
+                if a > peak { peak = a; px = cx; py = cy }
+            }
+        }
+        // Mean |p| in three Chebyshev-distance bands around the peak. Rings,
+        // not disks, so "falls off" is a statement about distance rather than
+        // about the peak leaking into every average.
+        func ring(_ lo: Int, _ hi: Int) -> Int {
+            var sum = 0, cnt = 0
+            for cy in (py - hi)...(py + hi) {
+                for cx in (px - hi)...(px + hi) {
+                    let d = max(abs(cx - px), abs(cy - py))
+                    guard d >= lo, d <= hi else { continue }
+                    guard cx >= 0, cy >= 0, cx < f.n, cy < f.n else { continue }
+                    sum += abs(f.p(cx, cy)); cnt += 1
+                }
+            }
+            return cnt == 0 ? 0 : sum / cnt
+        }
+        let a = ring(0, 2), b = ring(3, 5), c = ring(6, 10)
+        return PressureResult(step: step, peak: peak,
+                              peakX: px * f.ratio + f.ratio / 2,
+                              peakY: py * f.ratio + f.ratio / 2,
+                              driven: driven, r0_2: a, r3_5: b, r6_10: c,
+                              falloff: peak > 0 && a > b && b > c)
+    }
 
     // -- surface ------------------------------------------------------------
 
@@ -1052,6 +1193,69 @@ enum Measure {
         return (px, ow, oh)
     }
 
+    /// THE PRESSURE VIEW MODE, host side.
+    ///
+    /// MUST TRACK `gr_pressure_colour()` IN Kernels/Render.metal, for exactly
+    /// the reason `raster` must track `gr_cell_colour()`: `GR_PNG=` is the
+    /// documented pre-flight check on the render path, and a dump that draws a
+    /// different picture from the window makes a correct renderer look broken.
+    /// The two ramps, the two colours and the 512 normaliser are duplicated;
+    /// there is nothing table-driven here to read off the GPU.
+    ///
+    /// SAMPLED, NOT AVERAGED, when a pixel covers more than one cell. The field
+    /// is already a 4:1 average of the world -- averaging an average is how a
+    /// falloff turns into a wash -- and the point of this mode is the SHAPE.
+    static func rasterPressure(_ v: GridView, _ f: FieldView,
+                               x0: Int, y0: Int, w: Int, h: Int,
+                               maxDim: Int = 1024) -> (px: [UInt8], w: Int, h: Int) {
+        let ax0 = max(0, x0), ay0 = max(0, y0)
+        let ax1 = min(v.n, x0 + w), ay1 = min(v.n, y0 + h)
+        guard ax0 < ax1, ay0 < ay1 else { return ([], 0, 0) }
+        let rw = ax1 - ax0, rh = ay1 - ay0
+        let k = max(1, (max(rw, rh) + maxDim - 1) / maxDim)
+        let ow = (rw + k - 1) / k, oh = (rh + k - 1) / k
+
+        var px = [UInt8](repeating: 0, count: ow * oh * 3)
+        px.withUnsafeMutableBufferPointer { buf in
+            DispatchQueue.concurrentPerform(iterations: oh) { r in
+                let y = min(ay1 - 1, ay0 + r * k)
+                for c in 0..<ow {
+                    let x = min(ax1 - 1, ax0 + c * k)
+                    let m = v.mat(x, y)
+                    let solid = m != Int(GR_EMPTY) && Measure.isStatic(m)
+                    let p = f.p(x / f.ratio, y / f.ratio)
+                    let o = (r * ow + c) * 3
+                    let rgb: (Double, Double, Double)
+                    if solid {
+                        rgb = (0.30, 0.29, 0.28)
+                    } else {
+                        let t = min(1.0, (Double(abs(p)) / 512.0).squareRoot())
+                        let g = (0.055, 0.055, 0.075)
+                        let d = p >= 0 ? (1.00, 0.35, 0.12) : (0.22, 0.55, 1.00)
+                        rgb = (g.0 + (d.0 - g.0) * t,
+                               g.1 + (d.1 - g.1) * t,
+                               g.2 + (d.2 - g.2) * t)
+                    }
+                    buf[o + 0] = UInt8(max(0.0, min(255.0, rgb.0 * 255.0)))
+                    buf[o + 1] = UInt8(max(0.0, min(255.0, rgb.1 * 255.0)))
+                    buf[o + 2] = UInt8(max(0.0, min(255.0, rgb.2 * 255.0)))
+                }
+            }
+        }
+        return (px, ow, oh)
+    }
+
+    /// Is this material STATIC matter, i.e. an obstruction to the medium? The
+    /// kernel reads `gr_ladder(m) == 0`; the host has no ladder column, so it
+    /// reads the two materials that have no ladder out of `Cell.names`' order.
+    /// KEEP THIS IN STEP WITH Materials.h -- it is presentation only (it decides
+    /// which pixels the pressure view draws as rock), so a drift dulls a picture
+    /// rather than corrupting a result, but a dull picture is the whole failure
+    /// mode PRINCIPLES 1 is about.
+    static func isStatic(_ m: Int) -> Bool {
+        m == Int(GR_STONE) || m == Int(GR_PLANT)
+    }
+
     /// Minimal PNG writer. Hand-rolled on purpose: no ImageIO, no CoreGraphics,
     /// no package dependency, and no third view of the cell format to keep in
     /// sync. Real DEFLATE via the system Compression framework where it works
@@ -1189,6 +1393,13 @@ struct MeasureConfig {
     /// `--scene vessel` must report a large non-zero `escaped`, and if it
     /// reports zero the instrument is broken, not the kernel.
     var sealShrink: Int = 0
+    /// WHICH VIEW MODE THE PNG DUMP DRAWS (GR_VIEW). Mirrors GR_VIEW_* in
+    /// Kernels/Render.metal and `Controls.viewMode`.
+    ///   0  material -- the world, exactly as the window draws it
+    ///   1  pressure -- THE MEDIUM's own state (PRD_PARITY item 6). A field
+    ///      whose effects are real and whose state is invisible has NEGATIVE
+    ///      value under PRINCIPLES 1, so this ships in the same commit.
+    var view: Int = 0
 
     static func fromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment)
     -> MeasureConfig {
@@ -1207,6 +1418,12 @@ struct MeasureConfig {
         if let v = int("GR_PNG_EVERY"), v > 0 { c.pngEvery = v }
         if let v = int("GR_PNG_MAXDIM"), v > 0 { c.pngMaxDim = v }
         if let v = int("GR_SEAL_SHRINK"), v > 0 { c.sealShrink = v }
+        if let v = env["GR_VIEW"] {
+            switch v.lowercased() {
+            case "pressure", "medium", "1": c.view = 1
+            default:                        c.view = 0
+            }
+        }
         return c
     }
 
@@ -1215,11 +1432,12 @@ struct MeasureConfig {
     func describe() -> String {
         "INFO measure force=\(force ? 1 : 0) quiesce_n=\(quiesceN) "
         + "seal_shrink=\(sealShrink) "
+        + "view=\(view == 1 ? "pressure" : "material") "
         + "ascii=\(asciiCols) png=\(pngPath ?? "-") png_every=\(pngEvery) "
         + "region=" + (region.map { "\($0.x),\($0.y),\($0.w),\($0.h)" } ?? "full")
         + " per_step=\(perStep ? 1 : 0)"
         + "  (env: GR_MEASURE GR_PER_STEP GR_QUIESCE_N GR_ASCII GR_ASCII_ROWS"
-        + " GR_REGION GR_PNG GR_PNG_EVERY GR_PNG_MAXDIM)"
+        + " GR_REGION GR_PNG GR_PNG_EVERY GR_PNG_MAXDIM GR_VIEW)"
     }
 }
 
@@ -1249,6 +1467,18 @@ struct SceneProbe {
     /// because the peak step is not known in advance.
     private var peakFront: FrontResult?
     private var peakFire: Int = -1
+    /// THE MEDIUM. `peakEver` is the largest |p| seen anywhere at any sampled
+    /// step; `lastPressure` is the reading at the last sampled step, which is
+    /// the one the summary reports (the same convention PLUME uses).
+    private var peakEver: Int = 0
+    private var lastPressure: PressureResult?
+    /// The medium's coupling counters. `seen` is the sum over SAMPLED steps,
+    /// which is the true total at --verify-every 1 and a sample otherwise --
+    /// the kernel zeroes the debug buffer once per command buffer and --verify
+    /// runs one step per buffer.
+    private var lastMedium: MediumResult?
+    private var liftsSeen: Int = 0
+    private var steersSeen: Int = 0
 
     init(kind: SceneKind, size: Int, config: MeasureConfig) {
         self.kind = kind
@@ -1275,6 +1505,24 @@ struct SceneProbe {
     mutating func observe(grid: Grid, stats: VerifyStats, step: UInt64) -> [String] {
         var out: [String] = []
         lastStep = step
+
+        // THE MEDIUM, on every scene. It costs one pass over a grid 1/16th the
+        // world's area per axis, and it is what makes "the field is identically
+        // zero on every inert scene" a measured fact rather than an argument.
+        let pr = Measure.pressure(FieldView(grid), step: step)
+        lastPressure = pr
+        if pr.peak > peakEver { peakEver = pr.peak }
+        if config.perStep { out.append(pr.line()) }
+        let dbg = grid.debugCounters()
+        liftsSeen += Int(dbg[Int(GR_DBG_LIFT)])
+        steersSeen += Int(dbg[Int(GR_DBG_STEER)])
+        let md = MediumResult(step: step,
+                              lifts: Int(dbg[Int(GR_DBG_LIFT)]),
+                              steers: Int(dbg[Int(GR_DBG_STEER)]),
+                              liftsSeen: liftsSeen, steersSeen: steersSeen)
+        lastMedium = md
+        if config.perStep { out.append(md.line()) }
+
         quiesceMat.push(stats.matHash, step: step)
         quiesceByte.push(stats.byteHash, step: step)
         traj.push(stats.counts, step: step)
@@ -1343,6 +1591,11 @@ struct SceneProbe {
         out.append(quiesceMat.line(label: "mathash"))
         out.append(quiesceByte.line(label: "bytehash"))
 
+        if let pr = lastPressure {
+            out.append(pr.line() + " peak_ever=\(peakEver)")
+        }
+        if let md = lastMedium { out.append(md.line()) }
+
         if wanted.contains(.repose) {
             out.append(Measure.repose(v, material: geom.reposeMaterial,
                                       floorY: geom.floorY,
@@ -1400,11 +1653,15 @@ struct SceneProbe {
     func pngDump(grid: Grid, path: String) -> String {
         let v = GridView(grid)
         let r = regionOrFull(v.n)
-        let img = Measure.raster(v, x0: r.x, y0: r.y, w: r.w, h: r.h,
-                                 maxDim: config.pngMaxDim)
+        let img = config.view == 1
+            ? Measure.rasterPressure(v, FieldView(grid), x0: r.x, y0: r.y,
+                                     w: r.w, h: r.h, maxDim: config.pngMaxDim)
+            : Measure.raster(v, x0: r.x, y0: r.y, w: r.w, h: r.h,
+                             maxDim: config.pngMaxDim)
         do {
             try Measure.writePNG(img.px, w: img.w, h: img.h, to: path)
             return "PNG path=\(path) size=\(img.w)x\(img.h) "
+                 + "view=\(config.view == 1 ? "pressure" : "material") "
                  + "region=[\(r.x),\(r.y) \(r.w)x\(r.h)]"
         } catch {
             return "PNG path=\(path) ERROR=\(error)"

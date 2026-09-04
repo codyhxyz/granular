@@ -397,6 +397,23 @@
 //  it used to skip entirely. Worst scene 230 steps/s against a requirement of
 //  60 is a 3.8x margin.
 //
+//  THE MEDIUM (a coarse pressure field biases the ladder), measured against the
+//  commit immediately before it, same protocol, same machine, min of SIX at
+//  --steps 150:
+//
+//      scene     before     this       delta
+//      soup      3.8439 ms  4.0860 ms  +6.3%   260 -> 245 steps/s
+//      default   2.0803 ms  2.2739 ms  +9.3%   481 -> 440 steps/s
+//      tank      1.2034 ms  1.3835 ms  +15.0%  831 -> 723 steps/s
+//      oilfire   1.2446 ms  1.4319 ms  +15.0%  804 -> 698 steps/s
+//
+//  ALMOST NONE OF THAT IS THIS FILE. The coupling here is one byte loaded in the
+//  dispersion branch plus two compares; the delta is the two new dispatches, and
+//  it is FLAT IN CELLS rather than in activity, because the 16:1 reduction
+//  sweeps the world whether or not anything is happening in it -- which is why
+//  the percentage is worst on the CHEAPEST scenes. See Kernels/Field.metal's
+//  WHAT THIS COSTS for the per-pass split and the vector-gather measurement.
+//
 //  ---------------------------------------------------------------------------
 //  THINGS A FUTURE EDIT MUST NOT BREAK
 //  ---------------------------------------------------------------------------
@@ -421,6 +438,22 @@
 //    lying inside the contiguous void run its target was seen in. Round a travel
 //    down without that clamp and, with L12's matter paths, it lands inside the
 //    body: that is a move into an occupied cell, i.e. duplicated mass.
+//  * THE MEDIUM IS READ IN THE DISPERSION BRANCH AND NOWHERE ELSE, and that
+//    placement is a conservation guard rather than a cost saving. A faller that
+//    skipped a free straight rung, or a chain it had already earned, would be
+//    claimed-as-vacating by the cell above (L3) and matter would be DESTROYED
+//    with no visual symptom. The dispersion branch is provably out of that
+//    reach -- pc_can_fall_chain is downward-closed, so any cell a neighbour
+//    could depend on has already taken the chain branch -- and the full argument
+//    is written at the read itself. Hoisting the read is a mass leak.
+//  * THE FIELD ADVANCE IS A SEPARATE DISPATCH, STRICTLY AFTER COMMIT AND
+//    STRICTLY BEFORE THE NEXT PROPOSE, in the same serial encoder. L1 requires
+//    propose and commit to evaluate one strict total order over the SAME
+//    immutable inputs, and the field is now one of those inputs. A field that
+//    moved between the two passes produces no visual artifact and no immediate
+//    error -- only an eventual mass discrepancy or a hash that diverges under a
+//    different threadgroup shape. Scheme.swift's pass list is where it is
+//    enforced; Kernels/Field.metal's header is where it is argued.
 //  * pc_disperse's path test is `mt != myId -> break`. Widening it to "any
 //    displaceable material" would let a hop cross a FOREIGN liquid, which is a
 //    swap disguised as a free move and breaks both L9 and the density order.
@@ -486,11 +519,17 @@
 //    A POWDER STAYS LOCKED ON PURPOSE (BCRE two-phase: a granular medium really
 //    does flow in a thin rolling layer over a static bulk), and so does a gas,
 //    whose shape comes from dispersing into void rather than from a packed body.
-//    If somebody later wants "the scene feels like it has a medium in it" --
-//    wind, explosions, displacement -- that is a coarse pressure field and a
-//    DIFFERENT WANT. It is not what makes a body of liquid slump, and TPT itself
-//    is the evidence: its liquids generate no hydrostatic pressure and do not
-//    level via pressure.
+//    "The scene feels like it has a medium in it" -- wind, explosions,
+//    displacement -- IS A DIFFERENT WANT, and it has now SHIPPED as a different
+//    thing: the coarse pressure field in Kernels/Field.metal. Read that file's
+//    header before assuming it does anything here. It is not what makes a body
+//    of liquid slump, it generates no hydrostatic term at all, and it will never
+//    level water -- TPT itself is the evidence, its liquids generate no
+//    hydrostatic pressure and do not level via pressure. What it does to this
+//    file is exactly two things, both in the dispersion branch and both a
+//    REORDERING rather than a legality: it can pick the side, and above a
+//    threshold it can offer the against-gravity rung. It never adds a
+//    displacement and it never consults, let alone overrides, pc_can_enter.
 //  * A SLIDER LEAVES A ONE-STEP HOLE inside its own body, which the straight rung
 //    fills on the next step. At 120 sub-steps/s it is a single frame and nobody
 //    has reported seeing it; at low frame rates a dam break will look slightly
@@ -845,6 +884,7 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
                          device uchar               *intent  [[buffer(2)]],
                          constant GRUniforms        &u       [[buffer(3)]],
                          device atomic_uint         *dbg     [[buffer(4)]],
+                         device const uchar         *fbias   [[buffer(8)]],
                          uint2 gid [[thread_position_in_grid]])
 {
     const uint2 c = gr_cell(u, gid);
@@ -1002,7 +1042,83 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
             // with the sign applied once. It is the pressure term, and RULE 1
             // is what it licenses: a loaded mover may take a REST, an unloaded
             // one may not.
-            const bool loaded = !gr_is_void(gr_mat(src[(uint)(ii - vs)]));
+            const uint mA = gr_mat(src[(uint)(ii - vs)]);
+            const bool loaded = !gr_is_void(mA);
+
+            // ===============================================================
+            //  THE MEDIUM (PRD_PARITY item 6, Kernels/Field.metal)
+            // ===============================================================
+            //  ONE BYTE, READ HERE AND NOWHERE ELSE IN THE SIMULATION. It is
+            //  the local pressure gradient already quantised to A SIGN PER AXIS
+            //  WITH A DEADBAND, so what crosses this line cannot name a
+            //  distance and cannot name a legality -- only a preference.
+            //
+            //  IT IS READ IN THE ELSE BRANCH ON PURPOSE, and that placement is
+            //  a CONSERVATION GUARD, not a cost saving, so do not hoist it.
+            //  Read L3 again: the commit pass treats gr_intent(0, GR_K_FREE) --
+            //  and only that code -- as "this cell provably vacates", and
+            //  pc_can_fall_chain hands that code to the cell above by reading
+            //  MATERIALS rather than intents. A faller that skipped a free
+            //  straight rung, or a chain it had already earned, would be
+            //  claimed-as-vacating by the cell above and would not go: matter
+            //  destroyed, silently, with no visual symptom. THE ELSE BRANCH IS
+            //  PROVABLY OUT OF THAT REACH. A cell P can claim its neighbour
+            //  below C vacates only via pc_can_fall_chain(P), which requires
+            //  mat(C) == mat(P) and requires the run below C to reach void
+            //  within chainDepth; that predicate is DOWNWARD-CLOSED, so C's own
+            //  evaluation of it succeeds too and C takes the chain branch --
+            //  which is not this one. So no cell that reaches here is depended
+            //  on by anybody, and the medium may reorder it freely.
+            //
+            //  u.medium is the kill switch (GR_MEDIUM=0). The field is still
+            //  advanced and still displayed under it; only this read stops. It
+            //  is the positive control for every claim about coupling out.
+            const uint push = ((u.medium & (uint)GR_MEDIUM_ON) != 0u)
+                            ? (uint)fbias[gr_field_of_cell(u, gid)] : 0u;
+
+            // THE ONE RUNG THE MEDIUM ADDS RATHER THAN REORDERS: the
+            // AGAINST-GRAVITY rung, offered only when |grad p| along the
+            // gravity axis is over GR_F_LIFT. This is what makes a burst THROW
+            // matter instead of merely steering it, and it is the difference
+            // between "the cells next to the reaction changed" and "a
+            // displacement gradient falling off with distance".
+            //
+            // IT STILL NEVER ADDS DISPLACEMENT AND NEVER OVERRIDES
+            // pc_can_enter: it is one cell, and it is the same pc_can_enter
+            // every other rung goes through, so the density order, the lateral
+            // passability guard and the sealed vessel are untouched. What it
+            // DOES suspend, honestly, is the sum-h^2 monovariant -- an
+            // against-gravity move RAISES it, so a scene under a live source
+            // is not required to quiesce. It resumes the moment the source
+            // stops, because the field decays geometrically to exactly zero.
+            //
+            // gr_rung_dir(0, !rises) is "the straight rung of the OPPOSITE
+            // gravity", i.e. direction 5 for a faller and direction 0 for a
+            // riser. The riser case emits gr_intent(0, GR_K_FREE), which IS
+            // L3's provably-vacating code -- and that is sound by L3's own
+            // argument rather than by exemption: the code is emitted only when
+            // the target is VOID, so slot 0 at the target is valid, slot 0 is
+            // scanned first, and the cell really does vacate.
+            const bool liftAxis = rises ? ((push & (uint)GR_PUSH_YD) != 0u)
+                                        : ((push & (uint)GR_PUSH_YU) != 0u);
+            if (liftAxis && (push & (uint)GR_PUSH_YSTRONG) != 0u) {
+                bool frA = false;
+                if (pc_can_enter(den, rises, mA, frA)) {
+                    out = gr_intent(gr_rung_dir(0u, !rises),
+                                    frA ? (uint)GR_K_FREE : (uint)GR_K_SWAP);
+                    // THE INSTRUMENT. --verify only (GR_MEDIUM_COUNT); an
+                    // atomic whose contention scales with how busy the medium
+                    // is has no business inside a --bench number. It is an
+                    // ADDITION OF ONES, so the total is order-independent and
+                    // the count is as deterministic as everything else here --
+                    // and it feeds nothing back, so it cannot perturb the run
+                    // it is measuring.
+                    if ((u.medium & (uint)GR_MEDIUM_COUNT) != 0u) {
+                        atomic_fetch_add_explicit(&dbg[GR_DBG_LIFT], 1u,
+                                                  memory_order_relaxed);
+                    }
+                }
+            }
 
             // THE SLIDING LAYER (L12). A cell in the middle of a body of its own
             // material is pressure-locked: down is its own kind, both diagonals
@@ -1095,7 +1211,13 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
             const bool pathR = slider && (mR == id);
 
             bool prodL = lipL, prodR = lipR;
-            uint kL, kR;
+            // 0 UNLESS THE SCAN RUNS. The scan is skipped outright when the
+            // medium has already handed this cell its against-gravity rung --
+            // that is what "reorders what a mover TRIES FIRST" means -- and
+            // leaving both rungs at 0 makes every clause below inert without
+            // re-indenting the block.
+            uint kL = 0u, kR = 0u;
+            if (out == (uint)GR_I_NONE) {
             if      (deepL)        { kL = 1u; }
             else if (fL1 || pathL) { kL = pc_disperse(src, ii, -1, vs, den, rises,
                                                       dispL, cap, id, loaded, slider, !fL1,
@@ -1106,6 +1228,7 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
                                                       dispR, cap, id, loaded, slider, !fR1,
                                                       fR1 ? 1u : 0u, lipR, prodR); }
             else                   { kR = tgtR ? 1u : 0u; }
+            }
 
             // RULE 1 -- A REST NEEDS PRESSURE, A LIP DOES NOT. Landing on
             // supported ground exactly level with the mover's own column is a
@@ -1149,10 +1272,30 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
                 // side: this changes what a mover TRIES FIRST, never what it
                 // may LAND ON -- that is pc_can_enter, and it is not consulted
                 // here. --scene tank still reaches a byte-identical fixed point.
+                //
+                // THE MEDIUM SITS BETWEEN PRODUCTIVITY AND MOMENTUM, which is
+                // exactly where GR_F_MOM already feeds in, and it is above
+                // momentum for the reason momentum is above distance: a cell
+                // that is being shoved should go where it is shoved, not where
+                // it happened to be going. It is BELOW productivity and must
+                // stay there -- RULE 1's termination argument needs "always
+                // picks a side that has a lip when one exists", and nothing may
+                // outrank that. It also only ever chooses BETWEEN TWO SIDES
+                // THE SCAN HAS ALREADY ADMITTED (this whole arm requires both
+                // kL and kR non-zero), so it cannot manufacture a move.
                 bool goRight;
                 if (kL != 0u && kR != 0u) {
                     const bool momR = gr_flow(self);
+                    const bool pushR = (push & (uint)GR_PUSH_XR) != 0u;
+                    const bool pushL = (push & (uint)GR_PUSH_XL) != 0u;
                     if (prodL != prodR)          goRight = prodR;
+                    else if (pushR != pushL) {
+                        goRight = pushR;
+                        if ((u.medium & (uint)GR_MEDIUM_COUNT) != 0u) {
+                            atomic_fetch_add_explicit(&dbg[GR_DBG_STEER], 1u,
+                                                      memory_order_relaxed);
+                        }
+                    }
                     else if (gr_mom_strong(self)) goRight = momR;
                     else if (kL != kR)           goRight = (kR > kL);
                     else                         goRight = momR;

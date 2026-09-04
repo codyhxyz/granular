@@ -194,9 +194,10 @@ struct Camera {
     /// All scalars on purpose: no vector alignment rule for the two sides to
     /// disagree about.
     func gpuBlock(cursorCellX: Double, cursorCellY: Double,
-                  brushRadius: Double, cursorValid: Bool) -> [Float] {
+                  brushRadius: Double, cursorValid: Bool,
+                  view: Int = 0) -> [Float] {
         [Float(originX), Float(originY), Float(cellsPerPixel),
          Float(cursorCellX), Float(cursorCellY), Float(brushRadius),
-         cursorValid ? 1.0 : 0.0, 0.0]
+         cursorValid ? 1.0 : 0.0, Float(view)]
     }
 }

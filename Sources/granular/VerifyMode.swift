@@ -39,7 +39,13 @@ import Metal
 /// GR_MEASURE, GR_PER_STEP, GR_QUIESCE_N, GR_PNG_EVERY, GR_PNG_MAXDIM.
 enum VerifyMode {
 
-    static func run(opts: Options) throws {
+    static func run(opts optsIn: Options) throws {
+        // THE MEDIUM'S COUPLING COUNTERS ARE A --verify FACILITY. They are a
+        // device atomic in the propose pass, so they are switched on here and
+        // nowhere else -- never under --bench, where they would put an
+        // instrument whose cost scales with the scene inside a timing claim.
+        var opts = optsIn
+        opts.instrument = true
         let ctx = try GPUContext()
         // Point the PNG writer's palette at the real property table, so a dump
         // and the window can never disagree about a colour. See Palette.swift.

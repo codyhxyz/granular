@@ -39,6 +39,14 @@ final class Controls {
     /// whole-step brush-radius changes.
     var radiusScrollAccum: Double = 0
 
+    /// WHICH VIEW MODE THE WINDOW DRAWS. 0 = material, 1 = the medium's
+    /// pressure field (`v` cycles). Mirrors GR_VIEW_* in Kernels/Render.metal
+    /// and `ViewMode` in Measure.swift -- one number, three renderers, because
+    /// GR_PNG= is the documented pre-flight check on the window's render path
+    /// and a mode that only one of them has makes that check a lie.
+    var viewMode: Int = 0
+    static let viewModeCount = 2
+
     /// Set whenever something the HUD displays changed.
     var hudDirty = true
 
@@ -251,6 +259,9 @@ final class GranularMTKView: MTKView {
             controls.adjustRadius(-max(1, controls.brush.radius / 8))
         case "]":
             controls.adjustRadius(+max(1, controls.brush.radius / 8))
+        case "v":
+            controls.viewMode = (controls.viewMode + 1) % Controls.viewModeCount
+            controls.hudDirty = true
         case " ":
             controls.paused.toggle()
             controls.hudDirty = true

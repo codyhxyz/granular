@@ -432,6 +432,49 @@ approximable by extending the ladder.
 **Budget:** ~+0.2 ms, leaving soup at ~4.0 ms / ~4.1 steps per 60 Hz frame. That is
 arithmetic, not a measurement — **measure it, and measure soup, not default.**
 
+### AS SHIPPED, AND FIVE CORRECTIONS TO THE TEXT ABOVE
+
+Landed in `Kernels/Field.metal` plus a bias read in `ProposeCommit.metal`'s dispersion
+branch. The budget held: `soup` 3.8439 → 4.0860 ms, **260 → 245 steps/s**, alternated
+min-of-six at 2048² `--batch 8`. Five things in the item text turned out to be wrong or
+unachievable as written, and each is recorded here rather than quietly satisfied.
+
+1. **The visual test's CORRECT picture does not occur on `lavawater`, and the reason is
+   the scene, not the field.** The item asks for "water and sand cells several cells away
+   … visibly moved outward" in `GR_ASCII=88 GR_ASCII_ROWS=16` at steps 60 and 90.
+   `lavawater` **contains no sand at all**, and its water is a chamber packed solid to the
+   brim: a cell whose four neighbours are its own material has no legal move for any
+   ladder ordering, so no bias of any strength can move it — the medium reorders rungs, it
+   does not create them. What the two dumps actually differ by is recorded verbatim in the
+   implementer's report. The claim the item was reaching for is real and is measured two
+   different ways instead: `PRESSURE`'s three falloff rings, and `MEDIUM`'s exact
+   kernel-side count of the two coupling events.
+2. **A displacement diff is not an instrument for this and must not be added back.** The
+   obvious version — snapshot at the burst, count changed cells per annulus later — was
+   built, measured, and deleted: on `soup` it read `far=3497` coupled and `far=9390`
+   uncoupled. It measures how far two trajectories have diverged, and in a reaction-rich
+   scene chaos beats the signal threefold **in the wrong direction**. See `MediumResult`
+   in `Measure.swift`, which carries the numbers so nobody rebuilds it.
+3. **Obstruction is 4 of 16 world cells, not a majority.** Every wall in the repository is
+   one cell thick, so a wall crossing a 4×4 block fills exactly one of its rows — 4 cells.
+   At the majority rule (8) **no wall in the repository is opaque**, and the pressure view
+   of `oilfire` showed the burning chamber's field diffusing straight through the box and
+   out into the world beyond it. The item's "visible obstruction shadows behind stone
+   walls" is a real acceptance criterion and this is what it cost.
+4. **Two dispatches, not one.** The item says "ONE dispatch" for the advance and, three
+   bullets later, "fold both reductions into one pass" — which is two. Shipped as two:
+   `field_reduce` then `field_advance`. They cannot be one, because the Jacobi stencil and
+   the wall test need the *neighbours'* reductions, and recomputing a neighbour's gather
+   inline is five times the work of the pass it saves.
+5. **The reduction is ~0.19 ms, not ~0.14 ms, and the item was right that it dominates.**
+   It is 5× the advance. It also **costs the same on every scene**, because it sweeps the
+   world whether or not anything is happening — which is why the *percentage* cost is
+   worst on the cheapest scenes (`tank` +14.9%) and why `soup`, the scene the budget is
+   stated on, absorbs it best (+6.3%).
+
+**The pressure view mode shipped in the same commit**, as `GR_VIEW=pressure` for the PNG
+dump and `v` in the window, drawing the same picture from the same numbers on both paths.
+
 ---
 
 ## Sequence

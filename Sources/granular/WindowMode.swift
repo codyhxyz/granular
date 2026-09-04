@@ -353,10 +353,15 @@ private final class Renderer: NSObject, MTKViewDelegate {
         enc.setFragmentBytes(&u, length: MemoryLayout<GRUniforms>.stride, index: 3)
 
         let cur = controls.cursorCell()
+        // THE MEDIUM. The fragment shader reads it directly for the pressure
+        // view mode -- same unified-memory pages the field advance just wrote.
+        enc.setFragmentBuffer(grid.field, offset: 0, index: 5)
+
         let block = controls.camera.gpuBlock(cursorCellX: cur?.x ?? 0,
                                              cursorCellY: cur?.y ?? 0,
                                              brushRadius: Double(controls.brush.radius),
-                                             cursorValid: cur != nil)
+                                             cursorValid: cur != nil,
+                                             view: controls.viewMode)
         block.withUnsafeBytes { raw in
             enc.setFragmentBytes(raw.baseAddress!, length: raw.count, index: 4)
         }
@@ -387,6 +392,7 @@ private final class Renderer: NSObject, MTKViewDelegate {
             String(format: "zoom %.2f px/cell", z),
             "brush r\(controls.brush.radius)",
         ]
+        if controls.viewMode != 0 { parts.append("view: pressure") }
         if controls.paused { parts.append("PAUSED") }
         if opts.scheme != .proposeCommit {
             parts.append("scheme has no physics -- run with --scheme propose-commit")

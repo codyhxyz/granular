@@ -61,6 +61,23 @@ struct Options {
     /// with no instrument for its whole life.
     var dispReach: Int = 0
 
+    /// DOES THE MEDIUM BIAS THE LADDER? (Kernels/Field.metal.)
+    ///
+    /// The field is advanced and rendered either way; this switch only decides
+    /// whether propose reads its bias byte. It is therefore the POSITIVE
+    /// CONTROL for every claim this project makes about the medium coupling
+    /// out -- a band that does not fail with `GR_MEDIUM=0` is not measuring the
+    /// medium. `scenes-regress.sh` runs it on every invocation for exactly
+    /// that reason, and it is env-configured rather than a flag so the harness
+    /// can set it without perturbing anybody's argv.
+    var medium: Bool = true
+
+    /// COUNT THE MEDIUM'S COUPLING EVENTS into the debug counters. Set by
+    /// --verify and by nothing else: the tally is a device atomic whose
+    /// contention scales with how much the medium is doing, so leaving it on
+    /// under --bench would put an instrument inside a performance claim.
+    var instrument: Bool = false
+
     /// nil = use the scheme's default threadgroup shape.
     var threadgroup: (w: Int, h: Int)? = nil
     var sweepThreadgroups: Bool = false
@@ -131,7 +148,8 @@ struct Options {
       --warmup N         Steps run and discarded before measuring (default 20)
       --seed N           Scene generation seed (default 1)
       --batch N          Steps per command buffer (default 1)
-      --halo N           WALL border thickness, even, >= chain depth (default 16)
+      --halo N           WALL border thickness, a multiple of 4, >= chain depth
+                         (default 16)
       --chain-depth N    propose/commit downward scan depth (default 16)
       --disp-reach N     how far a class-7 (dead-levelling) liquid may SEE
                          along its own row, in cells. 0 = derive from --size,
@@ -162,6 +180,14 @@ struct Options {
       GR_OILFIRE_FULL=1  Positive control: build `oilfire` with its pool filled
                          to the lid, the pre-PRD_PARITY-5 geometry. MUST fail
                          the four oilfire PLUME bands.
+      GR_MEDIUM=0        Positive control for THE MEDIUM: advance and display
+                         the pressure field exactly as usual, but do not let it
+                         bias the ladder. Every SHOVE band must fail under it.
+      GR_VIEW=NAME       Which VIEW MODE the PNG dump renders.
+                         material (default) | pressure
+                         pressure shows the coarse field itself: red for
+                         compression, blue for rarefaction, grey for rock.
+                         In the window, `v` cycles the same modes.
 
     EXAMPLES
       granular                                       # window, 2048^2, physics on
@@ -172,8 +198,11 @@ struct Options {
       ./scenes-regress.sh                            # 10 scenes, all invariants
     """
 
-    static func parse(_ argv: [String]) throws -> Options {
+    static func parse(_ argv: [String],
+                      env: [String: String] = ProcessInfo.processInfo.environment)
+    throws -> Options {
         var o = Options()
+        if let v = env["GR_MEDIUM"], v == "0" { o.medium = false }
         var i = 0
 
         func next(_ flag: String) throws -> String {
@@ -246,8 +275,11 @@ struct Options {
         guard warmup >= 0 else { throw OptError("--warmup must be non-negative") }
         guard batch >= 1 else { throw OptError("--batch must be at least 1") }
         guard halo >= 1 else { throw OptError("--halo must be at least 1") }
-        guard halo % 2 == 0 else {
-            throw OptError("--halo must be even, so the Margolus block lattice keeps a fixed parity")
+        guard halo % 4 == 0 else {
+            throw OptError("--halo must be a multiple of 4, so the Margolus block lattice keeps a "
+                         + "fixed parity AND the medium's 4:1 reduction can gather four "
+                         + "consecutive cells as one aligned vector load "
+                         + "(see field_reduce in Kernels/Field.metal)")
         }
         guard halo >= chainDepth else {
             throw OptError("--halo (\(halo)) must be >= --chain-depth (\(chainDepth)) so a full "
