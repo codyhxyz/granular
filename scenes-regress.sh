@@ -328,6 +328,53 @@ band "garden fire burnout"       "$(val "$fi" burnout)" 1 1
 fr=$(echo "$o" | grep '^FRONT material=fire')
 band "garden front largest"      "$(val "$fr" largest)"   40 2000
 
+# ---- PRD_PARITY item 5: the gas is a PLUME, not a coat of paint ----------
+# THE ITEM'S OWN ACCEPTANCE NUMBER CANNOT FAIL ON THIS SCENE AND IT IS BANDED
+# ANYWAY, AS A NON-REGRESSION, WITH THE REASON BESIDE IT -- the same treatment
+# item 4's adj_frac got. The item states "smoke cells divided by the area of its
+# bounding box drops from today's near-1.0 to at most 0.65". On `garden` the
+# pre-item build already reads 0.1801: the bounding box is the entire chamber
+# because a handful of smoke cells drift down among the water, while the dense
+# mass is a triangle filling a fifth of it. `near-1.0` is a true description of
+# `oilfire` (0.9932 there) and a false one of `garden`.
+#
+# THE TWO THAT DISCRIMINATE ARE BELOW THEM AND BOTH WERE RUN AGAINST THE
+# PRE-ITEM VALUES AND BOTH FIRE. Rebuilding this tree with the two gas rows put
+# back to disp 6 / travel 64 / wander 0 -- which is bit-identical to f05408c on
+# all twelve scenes, checked -- gives:
+#
+#            seed 1                 seed 7
+#   span_fill   0.5808  (>0.52)     0.6066  (>0.52)      both above the ceiling
+#   widest_row     175  (>150)         175  (>150)       both above the ceiling
+#
+# against this tree's 0.4267 / 0.4476 and 126 / 116.
+#
+# `widest_row` IS THE LEGIBLE ONE: the garden chamber is 175 cells wide between
+# its walls, so a widest row of 175 is one row of smoke stretching wall to wall
+# with no gap in it. That is the "the chamber was painted grey" picture stated
+# as an integer.
+#
+# BOTH BANDS ARE TWO-SIDED. A hull fill that COLLAPSES is as wrong as one that
+# saturates -- it is the homogeneous-haze failure an over-large wander gives
+# (0.292 at wander 128, where the bounding box also goes back to the full 175).
+echo "[garden 256, 200 steps] PRD_PARITY 5 -- the gas plumes"
+o=$(run garden 256 200 200)
+pm=$(echo "$o" | grep '^PLUME material=smoke')
+band "garden plume span_fill @200" "$(val "$pm" span_fill)"   0.30 0.52
+band "garden plume widest_row @200" "$(val "$pm" widest_row)"    1  150
+band "garden plume fill @200 (item)" "$(val "$pm" fill)"      0.05 0.65
+band "garden plume tall @200"       "$(val "$pm" tall)"          1    1
+# THE PLUME MUST STILL CLEAR, which is the other half of item 5. These are the
+# recorded step bounds: smoke's last non-zero step is 348/351 on garden (seeds
+# 1/7) and 477/479 on oilfire, both IDENTICAL to the pre-item build, because the
+# decay budget is a per-cell age and the wander does not touch regB. The two
+# lifetimes therefore needed no re-fit and were not changed; these bands are
+# what stops that staying true by accident.
+o=$(run garden 256 400 400)
+band "garden smoke @400 (cleared)" "$(echo "$o" | grep '^VERIFY step=400 ' | grep -oE ' smoke=[0-9]+' | head -1 | cut -d= -f2)" 0 0
+o=$(run oilfire 256 500 500)
+band "oilfire smoke @500 (cleared)" "$(echo "$o" | grep '^VERIFY step=500 ' | grep -oE ' smoke=[0-9]+' | head -1 | cut -d= -f2)" 0 0
+
 # ---- conservation under the harshest sampling ----------------------------
 # Every step, on the 92%-occupancy scene. A transient that reappears by the end
 # is invisible to an endpoint check and fatal in the product.

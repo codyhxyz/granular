@@ -466,6 +466,38 @@ every determinism check passes. It costs the *fixed point*, so any future band o
 
 ---
 
+**D9 — `oilfire`'s "the smoke is exactly the oil's silhouette" cannot be fixed by anything
+in the gas ladder. Effort: it is a SCENE question, not an engine one. Filed by PRD_PARITY
+P5.**
+PRD_PARITY item 5 gives `oilfire` at step 220 as its worse example: "the smoke region is
+100% smoke in EXACTLY THE SILHOUETTE of the oil it replaced, so combustion looks like a
+recolour operation rather than a fire", and asks for a cross-check that the smoke's outline
+has "drifted, spread and thinned". P5 landed the wander column and re-fitted the gas
+dispersion class, and **`oilfire` is BIT-IDENTICAL under it** — counts, mathash and bytehash
+on every step of a 3000-step run at `--verify-every 5`, and on every step of 600 at
+`--verify-every 1`.
+
+That is not a failure of the mechanism; it is arithmetic. The `oilfire` chamber's interior is
+**175 x 186 = 32550 cells** and its oil pool is **32534 of them**: the box is 99.95 % fuel.
+Combustion is 1:1 and conserves matter exactly (that is PRD_PARITY item 3's whole point), the
+box is sealed, so at the moment the last oil burns there are ~32500 smoke cells in a 32550-cell
+box. A gas in a box that full never has a free straight rung, never has a free lateral, and
+therefore never reaches ANY of the ladder machinery — `wander`, the dispersion class, the
+momentum bits or the diagonals. Measured directly: PLUME on `oilfire` reads `fill=0.9932
+span_fill=0.9942 holes=188` at step 220 both before and after.
+
+**Three ways out, none of them item 5's.** (a) Give the scene HEADROOM — a chamber taller
+than its fuel pool, which is a one-line change to `Scene.swift` and re-fits every `oilfire`
+band, and `oilfire` is the fitting instrument for items 3 and 4. (b) Vent the chamber. (c)
+Make combustion expand — one fuel cell into more than one gas cell — which creates matter and
+is forbidden by non-negotiable 1. (a) is the honest one and it is a scene edit that should be
+made deliberately, with the four bands it moves re-fitted in the same commit.
+
+Cost of leaving it: the `oilfire` picture at step 220 still reads as a recolour. No
+conservation, determinism or seal exposure whatsoever — the scene is untouched by P5.
+
+---
+
 ## What this list is not
 
 It is not comprehensive. The three audits between them raised roughly forty findings; this

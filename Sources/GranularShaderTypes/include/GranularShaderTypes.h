@@ -287,6 +287,45 @@ typedef struct {
     /// path's neighbour gather off the zoomed-out box filter, which would
     /// otherwise multiply by up to 16 taps.
     GR_U8 emissive;
+    /// PROBABILITY /255 THAT THIS MATERIAL DEFERS ITS FREE STRAIGHT RUNG FOR
+    /// ONE STEP AND ASKS THE DISPERSION SCAN INSTEAD. 0 -- the value on every
+    /// row but the two gases -- leaves the ladder exactly as it was, so this
+    /// column can never perturb a material that does not ask for it.
+    ///
+    /// WHAT IT BUYS, and it is a SHAPE, not a rate. A riser whose straight rung
+    /// is free takes it unconditionally and deterministically, every step, for
+    /// as long as there is void above it. So a column of gas rises as a column
+    /// of exactly the width of its source and only starts moving sideways when
+    /// it hits something -- which for a chamber means the ceiling. That is why
+    /// smoke reads as a slab pressed against the roof rather than as a plume:
+    /// nothing between the source and the ceiling ever asks the question that
+    /// the sideways machinery answers. Deferring the straight rung sometimes
+    /// puts a gas cell into pc_disperse WHILE IT IS STILL RISING, which is the
+    /// only place the diagonal rungs, the FLOW bit and the momentum bits are
+    /// read at all. The column widens as it climbs, its edge goes ragged, and
+    /// a cell that leaned one way keeps leaning that way (RULE 3's momentum
+    /// term), so the raggedness is coherent tendrils rather than per-cell
+    /// noise.
+    ///
+    /// IT IS RESTRICTED TO RISERS BY THE KERNEL, NOT BY THE TABLE, and that
+    /// restriction is a CONSERVATION GUARD -- see the L3 note in
+    /// ProposeCommit.metal's ladder. In one line: a FALLER's free straight rung
+    /// is gr_intent(0, GR_K_FREE), which is the one code the commit pass treats
+    /// as "this cell provably vacates", and pc_can_fall_chain hands that code
+    /// to the cell above by reading MATERIALS, not intents. Let a faller skip
+    /// its straight rung and the cell above it still claims the vacancy, wins
+    /// it, and the occupant of the skipping cell is overwritten: matter is
+    /// DESTROYED. A riser's straight rung is direction 5, which nothing may
+    /// depend on (L3 says so in as many words), so a riser may skip freely.
+    /// The kernel therefore ANDs this column with `rises`; a future author who
+    /// sets it on a liquid gets no effect rather than a silent mass leak.
+    ///
+    /// Conservation and the seal are otherwise untouched for the reason the
+    /// momentum bits already document: this changes what a mover TRIES FIRST,
+    /// never what it may LAND ON. Containment is pc_can_enter and the ladder
+    /// does not consult it; reordering rungs changes WHICH permutation you get,
+    /// not WHETHER it is one.
+    GR_U8 wander;
     /// PAD TO A 4-BYTE MULTIPLE. Not cosmetic: `gMaterials` lives in Metal's
     /// `constant` address space and is indexed by a runtime material id, so a
     /// row size that is not a multiple of 4 is a MISCOMPILE HAZARD -- observed
@@ -294,7 +333,7 @@ typedef struct {
     /// entire world froze at step 0 with no diagnostic from the compiler.
     /// GRReaction carries the same padding for the same reason. If you add a
     /// column, take a byte from here; when you run out, add four more.
-    GR_U8 _pad[2];
+    GR_U8 _pad[1];
 } GRMaterial;
 
 // Tag classes. Keep this list short -- PRINCIPLES §8 budgets design attention

@@ -305,6 +305,85 @@ struct FrontResult {
     }
 }
 
+/// IS THE GAS A PLUME, OR DID IT PAINT THE CHAMBER? (PRD_PARITY item 5.)
+///
+/// Four numbers over one material's cells at a named step. Two of them are the
+/// item's own stated acceptance and two are the ones that actually discriminate,
+/// and the difference is recorded here rather than left for the next agent:
+///
+///   fill        cells / (bounding-box area). THE ITEM'S STATED NUMBER, with a
+///               ceiling of 0.65 on `garden` at step 200. IT CANNOT FAIL THERE
+///               AND NEVER COULD: the pre-item build reads 0.18, because the
+///               smoke's bounding box is the whole chamber (a handful of cells
+///               drift down among the water) while the dense mass is a triangle
+///               occupying a fifth of it. The item's "near-1.0 solid block" is a
+///               true description of `oilfire`, where fill really is 0.9932, and
+///               a false one of `garden`. Reported, banded as a non-regression,
+///               and explicitly NOT the discriminator.
+///   spanFill    cells / (sum over occupied rows of leftmost..rightmost). The
+///               row-adaptive hull instead of the rectangle, which is what makes
+///               it survive a few outlying cells that would blow a bounding box
+///               up. A slab of gas fills its own hull; a plume with ragged edges
+///               and gaps between tendrils does not. THIS IS ONE OF THE TWO THAT
+///               FAIL ON THE PRE-ITEM BUILD (0.58 / 0.61 at seeds 1 / 7).
+///   widestRow   the most cells of the material in any single row. On a scene
+///               with walls this is the most direct statement of "the gas
+///               reached the side walls" there is: the pre-item build reads 175
+///               in a chamber 175 cells wide -- one row, wall to wall, solid.
+///               THE SECOND DISCRIMINATOR, and the most legible one.
+///   tall        1 when the bounding box is strictly taller than it is wide. A
+///               column has it; a layer levelled under a ceiling does not. Also
+///               the item's, also already 1 before the item: necessary, not
+///               sufficient.
+///
+/// WHY NOT A COMPONENT WALK. FrontResult already walks components and `largest`
+/// is the right discriminator THERE because fire is sparse and the question is
+/// whether it coheres. Smoke is the opposite case: it is dense and essentially
+/// always one component, so `largest` is blind to it. The question for a gas is
+/// whether the cells it has are spread over a region LARGER than they fill,
+/// which is a density question and not a connectivity one.
+///
+/// KNOWN WEAKNESS, stated rather than left to be rediscovered: neither fill nor
+/// spanFill is scale-free, and both fall as the gas thins out with age, so a
+/// reading is only meaningful at a NAMED STEP against another reading at the
+/// same step. `cells` is on the line so that can be checked, and the regression
+/// bands are two-sided -- a hull fill that collapses (a homogeneous haze, which
+/// is what an over-large wander gives) is as wrong as one that saturates.
+struct PlumeResult {
+    var material: Int
+    var step: UInt64
+    var cells: Int
+    /// Interior bounding box of the material, or nil when there are none.
+    var x0: Int
+    var y0: Int
+    var w: Int
+    var h: Int
+    /// Number of interior ROWS that hold at least one cell of the material.
+    var rows: Int
+    /// Widest single row, in cells of the material (not span).
+    var widestRow: Int
+    /// Sum over occupied rows of (rightmost - leftmost + 1): the area of the
+    /// ROW-ADAPTIVE hull rather than the rectangle.
+    var spanArea: Int
+    /// Void cells with smoke on BOTH sides in their own row, summed: the holes
+    /// the gas left behind inside its own outline.
+    var holes: Int
+
+    var area: Int { w * h }
+    var fill: Double { area == 0 ? 0 : Double(cells) / Double(area) }
+    var spanFill: Double { spanArea == 0 ? 0 : Double(cells) / Double(spanArea) }
+    var tall: Int { h > w ? 1 : 0 }
+
+    func line() -> String {
+        "PLUME material=\(Cell.name(material)) step=\(step) cells=\(cells) "
+        + "bbox=\(x0),\(y0),\(w),\(h) area=\(area) "
+        + "fill=\(String(format: "%.4f", fill)) "
+        + "span_area=\(spanArea) span_fill=\(String(format: "%.4f", spanFill)) "
+        + "holes=\(holes) tall=\(tall) "
+        + "rows=\(rows) widest_row=\(widestRow)"
+    }
+}
+
 struct LeakResult {
     /// Per-material count of cells OUTSIDE the sealed region, excluding EMPTY
     /// and STONE (the wall itself lives outside `|dx|+|dy| < r`).
@@ -795,6 +874,43 @@ enum Measure {
         return r
     }
 
+    /// One linear pass for the bounding box and the per-row occupancy of
+    /// `material` (PRD_PARITY item 5). O(cells), and only ever called on a
+    /// sampled step of a `--verify` run.
+    static func plume(_ v: GridView, material: Int, step: UInt64) -> PlumeResult {
+        let n = v.n
+        var minX = n, minY = n, maxX = -1, maxY = -1
+        var cells = 0, rows = 0, widest = 0, spanArea = 0
+        for y in 0..<n {
+            var inRow = 0, rowLo = -1, rowHi = -1
+            for x in 0..<n where v.mat(x, y) == material {
+                inRow += 1
+                if rowLo < 0 { rowLo = x }
+                rowHi = x
+                if x < minX { minX = x }
+                if x > maxX { maxX = x }
+            }
+            if inRow > 0 {
+                rows += 1
+                cells += inRow
+                spanArea += rowHi - rowLo + 1
+                if inRow > widest { widest = inRow }
+                if y < minY { minY = y }
+                if y > maxY { maxY = y }
+            }
+        }
+        guard maxX >= 0 else {
+            return PlumeResult(material: material, step: step, cells: 0,
+                               x0: 0, y0: 0, w: 0, h: 0, rows: 0, widestRow: 0,
+                               spanArea: 0, holes: 0)
+        }
+        return PlumeResult(material: material, step: step, cells: cells,
+                           x0: minX, y0: minY,
+                           w: maxX - minX + 1, h: maxY - minY + 1,
+                           rows: rows, widestRow: widest,
+                           spanArea: spanArea, holes: spanArea - cells)
+    }
+
     /// RGB8 raster of an interior region, nearest-neighbour downsampled so the
     /// output is at most `maxDim` on its long side. Per-cell brightness is
     /// modulated by regA, the cell is faded toward its decay product by regB,
@@ -1172,6 +1288,10 @@ struct SceneProbe {
                 out.append("step=\(step) "
                            + Measure.order(v, expected: geom.orderTopToBottom).line())
             }
+            if wanted.contains(.reaction) {
+                out.append("step=\(step) " + Measure.plume(
+                    v, material: Int(GR_SMOKE), step: step).line())
+            }
         }
         return out
     }
@@ -1213,6 +1333,14 @@ struct SceneProbe {
             out.append(contentsOf: traj.lines())
         }
         if let f = peakFront { out.append(f.line()) }
+        // PLUME at the LAST sampled step, which is the step the item's
+        // acceptance command names (`--steps 200` -> step 200). Not at a peak:
+        // a gas's peak count says how much was made, and the question here is
+        // what SHAPE the gas that exists is in.
+        if wanted.contains(.reaction) {
+            out.append(Measure.plume(v, material: Int(GR_SMOKE),
+                                     step: lastStep).line())
+        }
         return out
     }
 

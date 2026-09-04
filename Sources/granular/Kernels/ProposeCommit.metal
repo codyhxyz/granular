@@ -381,6 +381,22 @@
 //  at once. PRD criterion 11 asks for 60 steps/s at 2048^2 and the worst scene in
 //  the repository delivers 259, a 4.3x margin.
 //
+//  `wander` (a gas may defer its free straight rung), measured against the
+//  commit immediately before it, same protocol, same machine, min of four:
+//
+//      scene     before     this       delta
+//      default   2.2835 ms  2.2918 ms  +0.4%  438 -> 436 steps/s
+//      soup      4.3373 ms  4.3556 ms  +0.4%  231 -> 230 steps/s
+//      tank      1.3159 ms  1.3235 ms  +0.6%  760 -> 756 steps/s
+//      garden    1.5997 ms  1.6187 ms  +1.2%  625 -> 618 steps/s
+//      oilfire   2.0204 ms  2.0418 ms  +1.1%  495 -> 490 steps/s
+//
+//  It is one extra hash and one extra compare, taken only by a riser whose
+//  straight rung is free, so the scenes with no gas pay only the branch. The
+//  1.2% on garden is the real cost: a wandering gas runs pc_disperse on a step
+//  it used to skip entirely. Worst scene 230 steps/s against a requirement of
+//  60 is a 3.8x margin.
+//
 //  ---------------------------------------------------------------------------
 //  THINGS A FUTURE EDIT MUST NOT BREAK
 //  ---------------------------------------------------------------------------
@@ -408,6 +424,14 @@
 //  * pc_disperse's path test is `mt != myId -> break`. Widening it to "any
 //    displaceable material" would let a hop cross a FOREIGN liquid, which is a
 //    swap disguised as a free move and breaks both L9 and the density order.
+//  * ONLY A RISER MAY DEFER ITS FREE STRAIGHT RUNG (the `wander` column). The
+//    kernel ANDs the column with `rises` and that AND is a conservation guard:
+//    a faller's free straight rung is gr_intent(0, GR_K_FREE), the one code L2
+//    case (b) treats as "this cell provably vacates", and pc_can_fall_chain
+//    hands that code to the cell above by reading MATERIALS rather than intents.
+//    Let a faller skip it and the cell above still claims the vacancy, wins it
+//    at Q1, and overwrites an occupant that did not leave. See the wander block
+//    in propose for the full argument.
 //  * pc_hop_slot must keep a FIXED rung order and return the FIRST match (L8).
 //    Two candidates per side are now possible; a scan that returned "some" match
 //    rather than a deterministically ordered one would break L1.
@@ -558,6 +582,12 @@ inline bool pc_passable(uint den, bool rises, uint targetId) {
 /// commit may evaluate it at a different gid than propose used (the thread that
 /// writes a moved byte is the DESTINATION's), and reusing bits across two
 /// different keyings is how you get a correlation nobody can see.
+/// pc_hash_wander is a FOURTH stream for a plainer reason: the first one has
+/// only bits 8..11 and 15 left, which is five bits, and a probability column is
+/// /255. Taking eight correlated bits would have coupled the wander roll to the
+/// topple roll -- and a wandering cell rolls toppleP in the very same step, in
+/// the dispersion scan it was just handed to. Same keying as pc_hash_roll
+/// (interior gid, sub-step, seed, the cell's own regA), different constant.
 inline uint pc_hash_roll(constant GRUniforms &u, uint2 gid, uint regA) {
     return gr_hash3(gid.x, gid.y ^ (regA * 0x9E3779B9u), u.stepLo ^ (u.seed * 0x2545F491u));
 }
@@ -567,6 +597,17 @@ inline uint pc_hash_roll(constant GRUniforms &u, uint2 gid, uint regA) {
 /// coordinate, and they must agree.
 inline uint pc_hash_tie(constant GRUniforms &u, uint2 gid) {
     return gr_hash3(gid.x, gid.y, u.stepLo ^ (u.seed * 0x2545F491u) ^ 0x5BD1E995u);
+}
+
+/// The wander roll. Evaluated ONLY by the propose pass, only at the source
+/// cell's own gid, only from the source cell's own regA and the sub-step -- so
+/// it is exactly the "source cell's own state at time t" the flags contract in
+/// GranularShaderTypes.h demands, and --halo cannot see it because the gid is
+/// the INTERIOR coordinate.
+inline uint pc_hash_wander(constant GRUniforms &u, uint2 gid, uint regA) {
+    return gr_hash3(gid.x ^ 0x1B873593u,
+                    gid.y ^ (regA * 0x85EBCA6Bu),
+                    u.stepLo ^ (u.seed * 0x2545F491u) ^ 0x27220A95u);
 }
 
 /// Budget-expiry roll. Only ever evaluated by the single thread that writes the
@@ -873,13 +914,57 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
         const bool hasV  = (ladder & (uint)GR_RUNG_V) != 0u;
         const bool okV   = hasV && pc_can_enter(den, rises, mV, freeV);
 
-        if (okV && freeV) {
+        // ---- THE WANDER (PRD_PARITY item 5) -------------------------------
+        // A GAS THAT CAN RISE ALWAYS DOES, AND THAT IS WHY A PLUME IS A SLAB.
+        // The straight rung is deterministic (PRINCIPLES 6 -- only toppling is
+        // rolled), so a riser with void above it takes the same move every
+        // step until something is in the way. In a chamber the only thing ever
+        // in the way is the CEILING, so the whole of the sideways machinery --
+        // the diagonal rungs, the FLOW bit, the momentum bits, pc_disperse --
+        // is dead code for a gas until it has already finished rising, at
+        // which point it levels out under the roof and paints the room. Smoke
+        // therefore read as a recolour of whatever burned rather than as
+        // anything plume-shaped.
+        //
+        // `wander` is the authored probability that this cell DEFERS the free
+        // straight rung for one step and asks the dispersion scan instead. The
+        // scan then answers with a diagonal (or a short hop), momentum keeps
+        // the answer coherent step to step, and a rising column widens with a
+        // ragged edge instead of extruding a rectangle.
+        //
+        // THE `rises` AND IS A CONSERVATION GUARD, NOT A STYLE CHOICE, and it
+        // is the only subtle thing in this item. Read L3 again: the commit pass
+        // treats gr_intent(0, GR_K_FREE) -- and ONLY that code -- as "this cell
+        // provably vacates", and pc_can_fall_chain hands that code to the cell
+        // above by reading MATERIALS, not intents. Suppose a FALLER skipped its
+        // free straight rung. The cell above it has already emitted the chain
+        // code on the strength of the material run below; at commit, pc_winner
+        // at the skipping cell finds slot 0 valid (case b) and moves the upper
+        // occupant IN, while the skipping cell's own occupant leaves sideways
+        // -- or, worse, does not, and Q1's "receive takes precedence" overwrites
+        // it. Either way a cell's worth of matter is destroyed. A RISER cannot
+        // be in that position: its straight rung is direction 5, L3 says in as
+        // many words that nobody may ever depend on a riser vacating, and
+        // pc_can_fall_chain is itself restricted to rises == 0. So the gate is
+        // sound exactly for risers, and it is enforced HERE rather than left as
+        // a warning on the table, so that a future author who sets the column
+        // on a liquid gets nothing instead of a silent mass leak.
+        const bool wander = rises && okV && freeV
+                          && (pc_hash_wander(u, gid, gr_regA(self)) & 0xFFu)
+                             < gr_wander(id);
+
+        if (okV && freeV && !wander) {
             // Free fall is DETERMINISTIC (PRINCIPLES 6): only toppling is rolled.
             out = gr_intent(dirV, (uint)GR_K_FREE);
         } else if (hasV && !rises && pc_can_fall_chain(src, u, i, id)) {
             out = gr_intent(0u, (uint)GR_K_FREE);          // chain-through
-        } else if (okV) {
-            out = gr_intent(dirV, (uint)GR_K_SWAP);        // sink / rise through
+        } else if (okV && !freeV) {
+            // Sink / rise THROUGH a less dense occupant. The `!freeV` is new
+            // and is behaviour-preserving when `wander` is false: the first
+            // branch has already taken every (okV && freeV) case. It exists so
+            // that a wandering riser falls through to the scan instead of
+            // emitting a SWAP into a cell it has just decided not to enter.
+            out = gr_intent(dirV, (uint)GR_K_SWAP);
         } else {
             // ===============================================================
             //  THE DISPERSION SCAN -- ONE decision, not two.

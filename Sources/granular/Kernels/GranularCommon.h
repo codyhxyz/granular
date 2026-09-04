@@ -106,12 +106,23 @@
 //      class             ->  DISPERSION DISTANCE in cells (gr_disp)
 //        0  0    static / no lateral reach at all
 //        1  1    one cell -- "wet sand"
-//        2  2    SAND, LAVA          repose arctan(1/2)  = 26.57 deg
+//        2  2    SAND, LAVA, ASH,    repose arctan(1/2)  = 26.57 deg
+//               SMOKE, STEAM        (the gases: see below)
 //        3  4
 //        4  8
 //        5  16   OIL                 repose arctan(1/16) =  3.58 deg
-//        6  64   SMOKE, STEAM
+//        6  64   --
 //        7  256  WATER               repose arctan(1/256)=  0.22 deg
+//
+//  THE GASES ARE AT CLASS 2 AND THAT IS DELIBERATE, NOT AN OVERSIGHT. They sat
+//  at class 6 (reach 64) on the reasoning that a gas is the least viscous thing
+//  in the table. But this column is not viscosity: it is the LEVELLING reach,
+//  how far a cell looks sideways for somewhere to keep going along its own
+//  gravity, and the repose column above is what it sets. A buoyant plume does
+//  not level. At 64 smoke reached the ceiling and then ran up to 64 cells per
+//  step along it, settling into a sheet pressed against the roof -- the "the
+//  chamber has been painted grey" defect of PRD_PARITY item 5. See the SMOKE
+//  row in Materials.h for the sweep and the numbers.
 //
 //  THE DIFFERENCE BETWEEN A POWDER AND A LIQUID IS THIS ONE INTEGER: how many
 //  cells sideways a cell may search, when it cannot go down, for the NEAREST
@@ -416,6 +427,13 @@ inline uint gr_travel(uint id) {
 /// `gr_disp(id) > 16`, which separates today's table correctly by coincidence
 /// and would capture any future material that happens to reach far.
 inline bool gr_interior_mobile(uint m) { return gMaterials[m].interiorMobile != 0; }
+
+/// HOW OFTEN DOES THIS MATERIAL DEFER ITS FREE STRAIGHT RUNG AND ASK THE
+/// DISPERSION SCAN INSTEAD? A probability /255; 0 on every row but the gases.
+/// See the `wander` column in GranularShaderTypes.h for what it buys and why
+/// the kernel ANDs it with `rises` -- that AND is a conservation guard, not a
+/// taste one.
+inline uint gr_wander(uint m) { return (uint)gMaterials[m].wander; }
 
 // --- reaction table -------------------------------------------------------
 

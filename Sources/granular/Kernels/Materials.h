@@ -327,7 +327,7 @@
 //
 //  Column order is fixed by GRMaterial in the frozen contract header:
 //     density, ladder, rises, displaceable, isVoid, toppleP, lateralP, tags,
-//     r, g, b, travel, interiorMobile, emissive
+//     r, g, b, travel, interiorMobile, emissive, wander
 //
 //  DENSITY IS A RANK (PRINCIPLES 12). Looked up, sorted, magnitudes discarded.
 //  Source values, kg/m^3, textbook bulk densities at the state each material is
@@ -383,7 +383,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
          14,  14,  18,
           2 /* travel: unread -- static ladder, never enters the scan */,
           0 /* interiorMobile: unread -- the void is never a mover */,
-          0 /* emissive: 0 -- the void has no colour to give. */ },
+          0 /* emissive: 0 -- the void has no colour to give. */,
+          0 /* wander: 0 -- unread. The void is never a mover. */ },
 
 //  ---- 1  STONE -- the halo ring, the floor, and lava's product. ------------
 //  Not displaceable: this is what makes a vessel a vessel (PRD crit. 10).
@@ -395,7 +396,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
          96,  94,  90,
           2 /* travel: unread -- static ladder, never enters the scan */,
           0 /* interiorMobile: unread -- static ladder, never a mover */,
-          0 /* emissive: 0 -- rock is lit, it does not light. */ },
+          0 /* emissive: 0 -- rock is lit, it does not light. */,
+          0 /* wander: 0 -- unread. Static ladder, never a mover. */ },
 
 //  ---- 2  SAND -- the powder, and the only one. -----------------------------
 //
@@ -507,7 +509,12 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
                  buried grain having no legal move is the model, not a defect.
                  Setting this to 1 would make a heap behave like a liquid;
                  the pile's 28.33 deg repose is bit-identical with it at 0. */,
-          0 /* emissive: 0 -- sand is not hot. */ },
+          0 /* emissive: 0 -- sand is not hot. */,
+          0 /* wander: 0 -- STRUCTURAL, not a fit. The kernel ANDs this
+                 column with `rises` and sand falls, so a non-zero value here
+                 would be ignored -- which is exactly the point: a faller may
+                 not skip its straight rung without destroying matter (the L3
+                 argument at the wander block in ProposeCommit.metal). */ },
 
 //  ---- 3  WATER -- the reference liquid, and the reference for lateralP. ----
 //  DOUSING: quenches lava and puts fire out.
@@ -591,7 +598,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
                  shimmer=0 retained, conservation total_delta=0 every step.
                  Water is the material whose whole intent is "a liquid that
                  levels", so it is the material that pays for it. */,
-          0 /* emissive: 0 -- water is not hot. */ },
+          0 /* emissive: 0 -- water is not hot. */,
+          0 /* wander: 0 -- a faller. Same structural reason as SAND. */ },
 
 //  ---- 4  OIL -- lighter than water, so it floats. Flammable. ---------------
 //  AC6 IS A PURE RANK RESULT AND IT PASSES: --scene layers loads oil / water /
@@ -709,7 +717,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
                  lag and make the two liquids read alike again. Held at 0 and
                  CHECKED: --scene tankoil spread@3000 is 50 either way, bit
                  identical, so oil's settled shape is untouched by this. */,
-          0 /* emissive: 0 -- unlit oil is not hot; it is FUEL. */ },
+          0 /* emissive: 0 -- unlit oil is not hot; it is FUEL. */,
+          0 /* wander: 0 -- a faller. Same structural reason as SAND. */ },
 
 //  ---- 5  LAVA -- denser than water, and by far the most viscous. -----------
 //  BOTH OF THESE WERE `TODO` AND BOTH ARE NOW SETTLED, IN OPPOSITE DIRECTIONS.
@@ -804,7 +813,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
           1 /* emissive: LAVA AND FIRE ARE THE TWO EMITTERS. One bit, not a
                  magnitude -- the light a cell casts is its OWN rgb row, so
                  lava's deep orange and fire's pale yellow already differ
-                 without a second number that no instrument here could fit. */ },
+                 without a second number that no instrument here could fit. */,
+          0 /* wander: 0 -- a faller. Same structural reason as SAND. */ },
 
 //  ---- 6  FIRE -- ANCHORED, AND BUDGETED. READ THIS BEFORE CHANGING IT. ----
 //
@@ -879,51 +889,135 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
           1 /* emissive: THE REFERENCE EMITTER. Its halo is the entire reason
                  the column exists: at 1:1 a fire pixel used to be lit exactly
                  like a sand pixel, so a flame read as a coloured dot rather
-                 than as a source of light. */ },
+                 than as a source of light. */,
+          0 /* wander: 0 -- UNREACHABLE, and for a second reason on top of the
+                 usual one. Fire rises, so the `rises` guard would let it
+                 through; but GR_LADDER_ANCHORED deliberately omits GR_RUNG_V,
+                 so `hasV` is false, `okV` is false, and the wander test can
+                 never be reached. Fire must stay on its fuel (see the ladder
+                 note above); a fire that wandered would be a fire that flew. */ },
 
 //  ---- 7  SMOKE -- fire's product, and the visible proof fire ran. ---------
-//  A real gas, and now genuinely one: it rises, it disperses, and it fades on a
-//  regB budget (decay row, 160 steps) rather than only where it happens to pile
-//  up. It is the LONGEST-lived thing in the table on purpose -- smoke is the
-//  evidence, and evidence that vanishes with the flame proves nothing.
-//  The dispersion RANK is ordinal, from kinematic viscosity: air ~15 mm^2/s vs
-//  water ~1 mm^2/s, so a gas spreads more readily than any liquid, which is why
-//  both gas knobs sit at the top of the range.
+//  A real gas: it rises, it wanders, it disperses, and it fades on a regB budget
+//  (decay row, 230 steps) rather than only where it happens to pile up. It is
+//  the LONGEST-lived thing in the table on purpose -- smoke is the evidence, and
+//  evidence that vanishes with the flame proves nothing.
 //
-//  THE SMOKE-DISPERSES-MORE-THAN-STEAM DISTINCTION HAS BEEN DELETED. It used to
-//  be 224 here against 192 on steam, annotated `fitted:AC8 -- plume spread`, and
-//  it was never fitted to anything because nothing measures a plume. Swept
-//  0 / 128 / 224 / 255 on --scene oilfire --seed 7:
+//  THE THREE MOVEMENT COLUMNS WERE RE-FITTED BY PRD_PARITY ITEM 5, AND THE
+//  PRECONDITION THIS ROW ITSELF NAMED IS WHY THEY COULD BE. The paragraph that
+//  used to sit here deleted a fake `plume spread` fit and ended: "If a plume
+//  ever needs shaping, the instrument has to come first: a measured plume WIDTH
+//  at a fixed height above a fixed source." That instrument now exists --
+//  Measure.plume / the PLUME line, cells over the area of the row-adaptive hull,
+//  plus the widest single row -- so these three bytes are fittable for the first
+//  time. Kept from the old note, because it is still true and still the reason
+//  toppleP and lateralP below are pinned rather than tuned: nothing in the
+//  repository responds to those two on a gas (the 0/128/224/255 sweep on oilfire
+//  moved smoke peak by 15 cells out of 24500).
 //
-//     smokeP     oil@300     smoke peak    smoke gone
-//        0         336         24576        step 500
-//      128         362         24561        step 500
-//      224         357         24566        step 500
-//      255         359         24565        step 500
+//  WHAT WAS WRONG. disp 64 and travel 64 -- the full architectural window, the
+//  same reach WATER has -- said "a gas LEVELS", and levelling is exactly what
+//  it did: smoke rose to the ceiling, ran up to 64 cells sideways per step
+//  along it, and settled into a sheet pressed against the roof. Measured on the
+//  pre-item build, --scene garden --size 256 --steps 200: a bounding box 175
+//  cells wide in a chamber 175 cells wide, with a row of 175 smoke cells in it,
+//  i.e. wall to wall, and a hull fill of 0.58/0.61 (seeds 1/7). The chamber read
+//  as having been painted grey. The dispersion class is the LEVELLING reach --
+//  how far a cell looks sideways for somewhere to keep going along its own
+//  gravity -- and a buoyant plume does not level; the old justification ("a gas
+//  is less viscous than any liquid so nothing may out-run it") was reasoning
+//  about viscosity, which this column is not.
 //
-//  Nothing moves -- not even at 0, where smoke may only rise straight up. The
-//  spread in oil@300 is the hash decorrelating, not dispersion. So per
-//  PRINCIPLES 12 the knob is pinned to the structural end of its family and
-//  stops pretending to be a fit. Smoke and steam are still completely distinct
-//  on the two columns that ARE grounded: colour, and lifetime (160 vs 96).
-//  If a plume ever needs shaping, the instrument has to come first: a measured
-//  plume WIDTH at a fixed height above a fixed source.
-    {   2 /* rank */, GR_LADDER_LIQ(6) /* disp 64 */,  1, 1, 0,
+//  MEASURED, --scene garden --size 256 --steps 200 --seed 1, PLUME at step 200,
+//  sweeping the wander with disp/travel at 2 (the shipped pair):
+//
+//      wander   bbox w   widest row   hull fill   reads as
+//         0       167       125         0.659     a slab with a straight edge
+//         8       168       118         0.511
+//        16       169       118         0.466
+//        32       156       126         0.427     a plume  <-- shipped
+//        64       166       139         0.362
+//       128       175       161         0.292     a homogeneous haze
+//
+//  and sweeping the dispersion class at wander 32, same command. `widest row`
+//  is the number that matters here: the garden chamber is 175 cells wide
+//  between its walls, so 175 is one row of smoke stretching WALL TO WALL:
+//
+//      disp   travel   bbox w   widest row   hull fill
+//         2      2       156       126        0.427   <-- shipped
+//         3      8       174       135        0.399
+//         4     16       175       160        0.386
+//         6     64       175       175        0.355   (the pre-item reach)
+//
+//  SO THE WANDER ALONE IS NOT ENOUGH AND THAT IS THE LAST ROW OF THAT TABLE.
+//  At the old reach the hull fill does fall to 0.355 -- the gas is no longer a
+//  solid slab -- but a row of it still spans the room, because a cell that
+//  wanders into the ceiling layer can still run 64 cells along it in one step.
+//  The wander decides whether the gas is ragged; the dispersion class decides
+//  whether it is a plume or a ceiling sheet. Both were needed.
+//
+//  THE WANDER IS MONOTONE WITH NO KNEE, SO IT IS NOT A FIT (PRINCIPLES 12); it
+//  is pinned by a RELATION, and the relation is geometric and checkable. A gas
+//  rises one cell per step, so a wander of w/255 spends that fraction of its
+//  steps leaning instead of climbing and the plume's half-angle is bounded by
+//  arctan(w/255). At 32 that is 7.1 deg, which over the garden chamber's 196
+//  rows is 25 cells of spread per side -- a column inside a 175-wide room. At
+//  128 it is 26.6 deg and 98 cells per side, i.e. the whole room, and the
+//  measurement agrees: the bounding box goes to 175, the full chamber width.
+//  So the constraint is "the plume must still be a column when it reaches the
+//  ceiling", and the number it is analogous to is the repose angle arctan(1/D)
+//  -- a structural consequence of the geometry, not a taste setting.
+//  64 SATISFIES THE CONSTRAINT TOO (widest row 139, bounding box 166, both
+//  still inside the room) and was not taken, and the reason is stated rather
+//  than hidden: at 64 the hull fill has already fallen to 0.362, a third of the
+//  way from the shipped 0.427 to the 0.292 that reads as fog, and nothing in
+//  the relation asks for that margin to be spent. 32 is the conservative
+//  power of two in the window; a later agent with a picture-based argument for
+//  64 is not contradicting a measurement.
+//
+//  THE LIFETIME WAS RE-CHECKED AND NEEDED NO CHANGE, which is worth recording
+//  because item 5 asked for a re-fit. Smoke's last non-zero step on garden is
+//  348 (seed 1) / 351 (seed 7) both before and after -- IDENTICAL, because the
+//  budget is a per-cell age and the wander does not touch regB -- and on oilfire
+//  it is 477/479, unchanged for the stronger reason below. The plume still
+//  clears; 230 stays.
+//
+//  WHAT THIS BUYS NOTHING ON, STATED SO NOBODY RE-RUNS IT. --scene oilfire is
+//  BIT-IDENTICAL under this item -- counts, mathash and bytehash on every step
+//  of 3000. Its chamber interior is 175 x 186 = 32550 cells and its oil pool is
+//  32534 of them, so the box is 99.95% fuel; one oil cell becomes one smoke cell
+//  in place, and a gas in a box that full never has a free rung of any kind, so
+//  no ladder change can be reached. The "smoke in exactly the oil's silhouette"
+//  look is a consequence of the SCENE plus exact mass conservation, not of the
+//  gas ladder, and no value in this row can move it. See GAPS.md D9.
+    {   2 /* rank */,
+        GR_LADDER_LIQ(2) /* disp 2 -- fitted:P5-plume, table above. Was 6
+               (reach 64). A gas does not LEVEL; 64 made it settle into a sheet
+               under the ceiling, which is the defect item 5 exists to fix. */,
+        1, 1, 0,
         255 /* ratio: always -- a gas never refuses an opening. Was 224; see
-               the sweep above, no instrument responds to this byte. */,
+               the note above, no instrument responds to this byte. */,
         255 /* ratio: always -- same */,
         0,
         168, 164, 170,
-         64 /* travel: the full window, like water. A gas is less viscous
-                 than any liquid, so nothing in the table may out-run it; and
-                 smoke is the EVIDENCE that fire ran, so it wants to fill a
-                 room rather than creep across it. */,
+          2 /* travel: fitted:P5-plume. Was 64, the full window. Reach and speed
+                 are the two halves of the same statement here and they move
+                 together: a plume that may not SEE 64 cells along the ceiling
+                 must not be able to CROSS them either. 2 is GR_TRAVEL_MIN, the
+                 floor gr_travel clamps to. */,
           0 /* interiorMobile: a gas fills a room by DISPERSING into void, and
                  a plume is never the packed homogeneous body this column is
                  about -- so it would buy shape nothing and cost the walk on
                  every cell of a dense cloud. A dispersion threshold would have
                  set this to 1 by accident; an authored column says no. */,
-          0 /* emissive: 0 -- smoke is lit BY fire, it is not fire. */ },
+          0 /* emissive: 0 -- smoke is lit BY fire, it is not fire. */,
+         32 /* wander: 1/8. NOT a fit -- the sweep above is monotone with no
+                 knee -- but pinned by the arctan(w/255) plume-angle relation
+                 spelled out above, exactly as the repose angle is pinned by
+                 arctan(1/D). This is the byte that puts a rising gas into
+                 pc_disperse AT ALL: without it the straight rung is taken
+                 deterministically every step and the diagonals, the FLOW bit
+                 and the momentum bits are dead code for a gas. */ },
 
 //  ---- 8  STEAM -- lava+water's product, and water's way home. -------------
 //  Condensation is a regB budget (decay row, 96 steps), NOT a contact rule, so
@@ -934,14 +1028,35 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  on the same evidence -- see the SMOKE row. What used to be here was 192
 //  against smoke's 224, justified as "lower than smoke so plumes stay dense";
 //  no instrument in the repository can see the difference, so it was a guess.
-    {   3 /* rank */, GR_LADDER_LIQ(6) /* disp 64 */,  1, 1, 0,
+//
+//  THE THREE MOVEMENT COLUMNS TRACK SMOKE'S, AT 1.00, AND THAT IS A RATIO AND
+//  NOT A SECOND FIT. Steam is the second member of the gas family and the only
+//  instrument that measures a plume shape (PLUME, on --scene garden) loads
+//  SMOKE, exactly as the only repose instrument loads SAND and ASH therefore
+//  takes SAND's two bytes at 1.00. Pinning rather than inventing is PRINCIPLES
+//  12. THE MISSING INSTRUMENT, named so the next agent does not have to find it:
+//  a plume measurement on a STEAM source -- `lavawater` has one (a lava/water
+//  contact line, a genuine point-ish source rather than garden's wide bed), but
+//  its steam population peaks at ~200 cells, which is far too few for a hull
+//  fill to mean anything.
+//
+//  WHAT THE CHANGE IS WORTH HERE, measured rather than assumed: on --scene
+//  lavawater the steam peak moves 187 -> 187 at seed 7 (the value the AC7 record
+//  and the lavawater band both carry) and terminal lava, water delta and steam
+//  burnout are all unchanged. The steam cloud in that scene is small and sits
+//  directly over its source, so the reach it lost was reach it was not using.
+    {   3 /* rank */,
+        GR_LADDER_LIQ(2) /* disp 2 -- ratio: 1.00 of SMOKE, see above. Was 6. */,
+        1, 1, 0,
         255 /* ratio: always -- a gas never refuses an opening. Was 192. */,
         255 /* ratio: always -- same */,
         0,
         206, 224, 236,
-         64 /* travel: the full window -- same argument as smoke. */,
+          2 /* travel: ratio: 1.00 of SMOKE -- same argument. Was 64. */,
           0 /* interiorMobile: 0 -- same argument as smoke. */,
-          0 /* emissive: 0 -- steam is hot, but water vapour is not incandescent. */ },
+          0 /* emissive: 0 -- steam is hot, but water vapour is not incandescent. */,
+         32 /* wander: ratio: 1.00 of SMOKE -- same argument, same missing
+                 instrument. */ },
 
 //  ---- 9  PLANT -- static, flammable, and it grows. ------------------------
 //  Not displaceable, so it is a wall that water cannot wash through -- which is
@@ -957,7 +1072,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
          68, 158,  66,
           2 /* travel: unread -- static ladder, never enters the scan */,
           0 /* interiorMobile: unread -- static ladder, never a mover */,
-          0 /* emissive: 0 -- plant is not hot. */ },
+          0 /* emissive: 0 -- plant is not hot. */,
+          0 /* wander: 0 -- unread. Static ladder, never a mover. */ },
 
 //  ---- 10  ASH -- what fire leaves. THE ROW THAT STOPS COMBUSTION BEING A
 //  ---- MASS SINK (PRD_PARITY item 3, back-edge 1).
@@ -1004,7 +1120,8 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
           0 /* interiorMobile: 0. A POWDER, so the BCRE two-phase argument on
                  the SAND row applies verbatim -- a buried grain having no legal
                  move is the model, not a defect. */,
-          0 /* emissive: 0 -- ash is the COLD residue of a fire, not the fire. */ },
+          0 /* emissive: 0 -- ash is the COLD residue of a fire, not the fire. */,
+          0 /* wander: 0 -- a faller. Same structural reason as SAND. */ },
 
 //  ---- 11..15  UNUSED. Inert, non-void, non-displaceable, untagged, and
 //  ---- magenta so a corrupt material byte is instantly visible on screen.
