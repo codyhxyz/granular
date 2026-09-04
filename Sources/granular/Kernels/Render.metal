@@ -162,6 +162,69 @@ static inline float3 gr_cell_colour(uchar4 b)
     return c;
 }
 
+// ---------------------------------------------------------------------------
+//  EMISSIVE HALO -- PRD_PARITY item 4, the render-only half.
+// ---------------------------------------------------------------------------
+//
+//  gr_cell_colour() above answers "what colour is this cell". It cannot answer
+//  "what light falls ON this cell", because that is a question about the
+//  NEIGHBOURHOOD, and a fire pixel that is lit exactly like a sand pixel is the
+//  defect: a flame reads as a yellow dot rather than as a source.
+//
+//  ADDITIVE, AND THE LIGHT IS THE EMITTER'S OWN ROW. Every cell within two
+//  cells that sets `emissive` adds its base rgb, attenuated by 1/d^2, and the
+//  sum is added to whatever gr_cell_colour() returned. Nothing here branches on
+//  a material id (PRINCIPLES 2): the bit and the colour are both table reads,
+//  and a world with no emitters costs one `if` per neighbour and adds nothing.
+//
+//  IT LIGHTS MATTER TOO, AND THAT IS A MEASURED CORRECTION TO THE PRD.
+//  PRD_PARITY item 4 says "tint its VOID neighbours". Measured on this tree,
+//  on the scene the item names, that would have been INVISIBLE: at
+//  `--scene oilfire --size 256 --steps 220`, of the 1167 fire cells, the number
+//  with any EMPTY cell within two cells of them is ZERO -- a burning oil pool
+//  is fire in a field of its own smoke and its own unburnt fuel, and the only
+//  void in the scene is outside the box. Void-only glow is a halo nobody can
+//  see. So matter is lit as well, at a lower gain: the void has no albedo of
+//  its own and takes the light straight, while smoke and oil already carry
+//  their own colour and only need to be tinted by the fire beside them.
+//
+//  TWO PRESENTATION CONSTANTS, and they sit beside the two that gr_cell_colour
+//  already owns (the +/-12% regA jitter and the 0.7 decay-fade cap). They are
+//  gains from "is an emitter" to pixels, which is the one dimensional number
+//  this feature needs; the per-material half of it is deliberately not a
+//  number at all -- see `emissive` in GranularShaderTypes.h.
+#define GR_GLOW_VOID   0.38f   // gain into a cell with no albedo of its own
+#define GR_GLOW_MATTER 0.16f   // gain into a cell that already has a colour
+
+/// Light falling on interior cell `p` from emitters within a 2-cell radius.
+/// `p` is an INTERIOR coordinate; the halo is added at the texture read, the
+/// same way the box filter above does it. Out-of-world neighbours contribute
+/// nothing, so the halo does not leak across the world boundary.
+static inline float3 gr_glow_at(texture2d<uint, access::read> grid,
+                                constant GRUniforms &u, int2 p)
+{
+    float3 g = float3(0.0);
+    for (int dy = -2; dy <= 2; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            const int2 q = p + int2(dx, dy);
+            if (q.x < 0 || q.y < 0 || q.x >= (int)u.size || q.y >= (int)u.size) continue;
+            const uint4 raw = grid.read(uint2(q) + uint2(u.halo, u.halo));
+            const uint  m   = gr_mat(uchar4((uchar)raw.x, (uchar)raw.y,
+                                            (uchar)raw.z, (uchar)raw.w));
+            if (gMaterials[m].emissive == 0) continue;
+            // 1/d^2 falloff: 1.0 orthogonal, 0.5 diagonal, 0.25 two cells out
+            // along an axis, 0.125 at the corner of the 5x5. That is what makes
+            // the bleed one to two cells rather than a hard one-cell ring.
+            const float w = 1.0 / float(dx * dx + dy * dy);
+            g += float3(float(gMaterials[m].r),
+                        float(gMaterials[m].g),
+                        float(gMaterials[m].b)) * (w * (1.0 / 255.0));
+        }
+    }
+    return g;
+}
+
 fragment float4 render_fragment(GRVaryings in [[stage_in]],
                                 texture2d<uint, access::read> grid [[texture(0)]],
                                 constant GRUniforms &u [[buffer(3)]],
@@ -194,10 +257,32 @@ fragment float4 render_fragment(GRVaryings in [[stage_in]],
                 acc += kOutside;
                 continue;
             }
-            const uint2 c = uint2(uint(p.x), uint(p.y)) + uint2(u.halo, u.halo);
+            const uint2 ip = uint2(uint(p.x), uint(p.y));
+            const uint2 c  = ip + uint2(u.halo, u.halo);
             const uint4 raw = grid.read(c);
-            acc += gr_cell_colour(uchar4((uchar)raw.x, (uchar)raw.y,
-                                         (uchar)raw.z, (uchar)raw.w));
+            const uchar4 b  = uchar4((uchar)raw.x, (uchar)raw.y,
+                                     (uchar)raw.z, (uchar)raw.w);
+            float3 cc = gr_cell_colour(b);
+            // THE HALO IS COMPUTED ONLY AT 1:1. It is a one-to-two-CELL effect,
+            // so at any zoom where a pixel covers more than one cell it is
+            // below the resolution of the screen -- and skipping it there is
+            // also what keeps a 24-neighbour gather off the zoomed-out box
+            // filter, where it would be multiplied by up to 16 taps.
+            //
+            // AN EMITTER IS NOT LIT BY OTHER EMITTERS. Measured, not assumed:
+            // an interior cell of a lava blob has up to 24 emissive neighbours,
+            // whose weights sum to 9.1, so at the matter gain it saturated to
+            // white and the blob lost BOTH its own colour and the regA grain
+            // that PRINCIPLES 1 spent a channel on. A body of lava is supposed
+            // to read as a glowing rim around its own material, not as a white
+            // hole. The emitter's own row already IS its light.
+            const uint mb = gr_mat(b);
+            if (n == 1 && gMaterials[mb].emissive == 0) {
+                const float3 g = gr_glow_at(grid, u, int2(int(ip.x), int(ip.y)));
+                cc = saturate(cc + g * (gr_is_void(mb) ? GR_GLOW_VOID
+                                                       : GR_GLOW_MATTER));
+            }
+            acc += cc;
         }
     }
     float3 col = acc * (inv * inv);
@@ -228,7 +313,8 @@ fragment float4 render_fragment(GRVaryings in [[stage_in]],
 //  TWO BLOCKS OF GR_MAT_MAX, dispatched as one grid of 2*GR_MAT_MAX threads:
 //
 //      out[i]               = (r, g, b, density)
-//      out[GR_MAT_MAX + i]  = (lifetime, decay product id, 0, has-decay-row)
+//      out[GR_MAT_MAX + i]  = (lifetime, decay product id, emissive,
+//                              has-decay-row)
 //
 //  The second block exists for the same reason as the first. gr_cell_colour()
 //  now fades a cell toward its decay product, and Measure.raster() has to
@@ -239,6 +325,12 @@ fragment float4 render_fragment(GRVaryings in [[stage_in]],
 //
 //  `lifetime` is 0 for every material without a decay row, so the fourth
 //  component is what distinguishes "no row" from "a row with lifetime 0".
+//
+//  The third component was spare and now carries the `emissive` bit, for the
+//  same reason the decay column is here at all: Measure.raster() has to
+//  reproduce the halo or `GR_PNG=` reports a false alarm against a correct
+//  renderer, and retyping which materials glow on the host is exactly the
+//  drift Palette.swift exists to stop.
 // ---------------------------------------------------------------------------
 kernel void palette_dump(device uchar4 *out [[buffer(0)]],
                          uint i [[thread_position_in_grid]])
@@ -253,7 +345,7 @@ kernel void palette_dump(device uchar4 *out [[buffer(0)]],
     const int  row = gr_decay_find(m);
     out[i] = uchar4((uchar)gr_lifetime(m),
                     (uchar)gr_decay_product(m),
-                    0,
+                    gMaterials[m].emissive,
                     (uchar)(row < 0 ? 0 : 1));
 }
 

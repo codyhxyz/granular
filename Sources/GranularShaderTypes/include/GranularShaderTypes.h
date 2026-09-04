@@ -265,6 +265,28 @@ typedef struct {
     /// COST is paid only by large homogeneous bodies of a material that sets
     /// it -- see the L12 note in ProposeCommit.metal for the measured numbers.
     GR_U8 interiorMobile;
+    /// 1 = THIS MATERIAL EMITS LIGHT. Presentation only -- no kernel in the
+    /// simulation path reads it, and the propose/commit hashes cannot move
+    /// because of it. A cell whose material sets this bit adds its OWN base
+    /// colour, attenuated by 1/d^2, to every cell within two cells of it, so a
+    /// flame has a halo and reads as a source rather than as a coloured pixel.
+    ///
+    /// ONE BIT, NOT A MAGNITUDE, AND THAT IS VALUE DISCIPLINE (PRINCIPLES 12).
+    /// A graded emission ("lava glows 0.5 as hard as fire") is a DIMENSIONAL
+    /// number, and there is no instrument in this repository that could fit
+    /// one -- no photometry, no reference image, nothing to be wrong against.
+    /// So the strength is not per material at all: the emitter contributes its
+    /// own rgb row, which already differs between fire and lava, and the ONE
+    /// gain that converts "is an emitter" into pixels is a presentation
+    /// constant next to the +/-12% regA jitter and the 0.7 decay-fade cap in
+    /// Render.metal, where the other two presentation constants already live.
+    ///
+    /// The halo is computed only when a screen pixel covers ONE cell. It is a
+    /// one-to-two-CELL effect, so at any zoom coarser than 1:1 it is below the
+    /// resolution of the screen; skipping it there also keeps the fragment
+    /// path's neighbour gather off the zoomed-out box filter, which would
+    /// otherwise multiply by up to 16 taps.
+    GR_U8 emissive;
     /// PAD TO A 4-BYTE MULTIPLE. Not cosmetic: `gMaterials` lives in Metal's
     /// `constant` address space and is indexed by a runtime material id, so a
     /// row size that is not a multiple of 4 is a MISCOMPILE HAZARD -- observed
@@ -272,7 +294,7 @@ typedef struct {
     /// entire world froze at step 0 with no diagnostic from the compiler.
     /// GRReaction carries the same padding for the same reason. If you add a
     /// column, take a byte from here; when you run out, add four more.
-    GR_U8 _pad[3];
+    GR_U8 _pad[2];
 } GRMaterial;
 
 // Tag classes. Keep this list short -- PRINCIPLES §8 budgets design attention

@@ -32,9 +32,9 @@ import GranularShaderTypes
 enum Palette {
 
     /// One dispatch of `palette_dump`, 2*GR_MAT_MAX threads. Returns the (r,g,b)
-    /// colour column of `gMaterials` AND the decay column (lifetime in steps,
-    /// and the material id the row turns this one into), both in material-id
-    /// order, both straight off the one table.
+    /// colour column of `gMaterials`, the decay column (lifetime in steps, and
+    /// the material id the row turns this one into) AND the `emissive` bit, all
+    /// in material-id order, all straight off the one table.
     ///
     /// The decay column is here for exactly the reason the colour column is.
     /// `gr_cell_colour()` fades a cell toward its decay product as regB climbs
@@ -43,7 +43,8 @@ enum Palette {
     /// them into Swift would re-create the second source this file was written
     /// to delete.
     static func read(ctx: GPUContext) throws -> (rgb: [(UInt8, UInt8, UInt8)],
-                                                 decay: [(lifetime: Int, product: Int)]) {
+                                                 decay: [(lifetime: Int, product: Int)],
+                                                 emissive: [Bool]) {
         let n = Int(GR_MAT_MAX)
         let pso = try ctx.device.makeComputePipelineState(function: ctx.function("palette_dump"))
         guard let buf = ctx.device.makeBuffer(length: n * 2 * 4, options: .storageModeShared),
@@ -64,8 +65,10 @@ enum Palette {
         let p = buf.contents().bindMemory(to: UInt8.self, capacity: n * 2 * 4)
         var rgb: [(UInt8, UInt8, UInt8)] = []
         var decay: [(lifetime: Int, product: Int)] = []
+        var emissive: [Bool] = []
         rgb.reserveCapacity(n)
         decay.reserveCapacity(n)
+        emissive.reserveCapacity(n)
         for i in 0..<n {
             rgb.append((p[i * 4], p[i * 4 + 1], p[i * 4 + 2]))
             let o = (n + i) * 4
@@ -73,11 +76,17 @@ enum Palette {
             // row with lifetime 0 would be indistinguishable from no row.
             decay.append(p[o + 3] == 0 ? (0, i)
                                        : (Int(p[o]), Int(p[o + 1])))
+            // Third component is the `emissive` bit. Same argument as the decay
+            // column: Measure.raster() has to reproduce the halo the fragment
+            // shader draws, so it needs to be told which rows glow rather than
+            // keeping a second list that drifts.
+            emissive.append(p[o + 2] != 0)
         }
-        return (rgb, decay)
+        return (rgb, decay, emissive)
     }
 
-    /// Point `Measure.palette` and `Measure.decay` at the real table. Call once,
+    /// Point `Measure.palette`, `Measure.decay` and `Measure.emissive` at the
+    /// real table. Call once,
     /// after the context exists and before anything can dump a PNG.
     ///
     /// Deliberately non-throwing: a debug dump losing its colours must never be
@@ -86,7 +95,8 @@ enum Palette {
     /// dump is merely stale, exactly as it was before.
     static func install(ctx: GPUContext) {
         guard let live = try? read(ctx: ctx) else { return }
-        Measure.palette = live.rgb
-        Measure.decay   = live.decay
+        Measure.palette  = live.rgb
+        Measure.decay    = live.decay
+        Measure.emissive = live.emissive
     }
 }

@@ -697,11 +697,18 @@ enum Measure {
     static var decay: [(lifetime: Int, product: Int)] =
         Array(repeating: (lifetime: 0, product: 0), count: Int(GR_MAT_MAX))
 
+    /// WHICH ROWS EMIT LIGHT, read off the GPU by `Palette.install` for exactly
+    /// the reason `decay` above is. The fallback is all-false for the same
+    /// reason it is all-zero there: a GPU-less dump loses the halo entirely and
+    /// obviously, rather than drawing a plausible wrong one.
+    static var emissive: [Bool] = Array(repeating: false, count: Int(GR_MAT_MAX))
+
     /// RGB8 raster of an interior region, nearest-neighbour downsampled so the
     /// output is at most `maxDim` on its long side. Per-cell brightness is
-    /// modulated by regA, and the cell is faded toward its decay product by
-    /// regB, the same way the renderer does both -- so a pile has grain, a dying
-    /// flame is visibly dying, and a dump does not look like flat poster paint.
+    /// modulated by regA, the cell is faded toward its decay product by regB,
+    /// and it is lit by any emissive cell within two cells -- the same three
+    /// things the renderer does, so a pile has grain, a dying flame is visibly
+    /// dying, a flame has a halo, and a dump does not look like poster paint.
     ///
     /// THIS MUST TRACK `gr_cell_colour()` IN Kernels/Render.metal. `GR_PNG=` is
     /// the documented pre-flight check on the render path, so any arithmetic
@@ -754,6 +761,38 @@ enum Measure {
                         cr += (dst.0 - cr) * f
                         cg += (dst.1 - cg) * f
                         cb += (dst.2 - cb) * f
+                    }
+
+                    // EMISSIVE HALO. Mirrors gr_glow_at() + the two gains in
+                    // Kernels/Render.metal: every cell within two cells that
+                    // sets `emissive` adds its own base rgb attenuated by
+                    // 1/d^2, and the sum is added at one gain into a void cell
+                    // and a lower one into matter. Like the shader, this runs
+                    // only at 1:1 (k == 1) -- a one-to-two-cell halo is below
+                    // the resolution of a downsampled dump, and computing it
+                    // there would disagree with the window rather than match it.
+                    if k == 1, !(m < emissive.count && emissive[m]) {
+                        // An emitter is not lit by other emitters -- see the
+                        // note at the same test in Render.metal.
+                        var gr = 0.0, gg = 0.0, gb = 0.0
+                        for dy in -2...2 {
+                            for dx in -2...2 where !(dx == 0 && dy == 0) {
+                                let nx = x + dx, ny = y + dy
+                                if nx < 0 || ny < 0 || nx >= v.n || ny >= v.n { continue }
+                                let nm = v.mat(nx, ny)
+                                guard nm < emissive.count, emissive[nm] else { continue }
+                                let q = nm < palette.count ? palette[nm] : (255, 0, 255)
+                                let wgt = 1.0 / Double(dx * dx + dy * dy) / 255.0
+                                gr += Double(q.0) * wgt
+                                gg += Double(q.1) * wgt
+                                gb += Double(q.2) * wgt
+                            }
+                        }
+                        // GR_GLOW_VOID / GR_GLOW_MATTER in Render.metal.
+                        let gain = (m == Int(GR_EMPTY) ? 0.38 : 0.16) * 255.0
+                        cr = min(255.0, cr + gr * gain)
+                        cg = min(255.0, cg + gg * gain)
+                        cb = min(255.0, cb + gb * gain)
                     }
 
                     let o = (r * ow + c) * 3
