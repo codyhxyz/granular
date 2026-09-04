@@ -610,7 +610,7 @@ inline uchar4 pc_age(uchar4 b, constant GRUniforms &u, uint2 gid) {
     const uint age = gr_regB(b);
     if (age < 255u) b.z = (uchar)(age + 1u);    // saturating, so the renderer
                                                 // can always read a fuel level
-    if (age < (uint)gReactions[row]._pad[0]) return b;   // still burning
+    if (age < (uint)gReactions[row].lifetime) return b;   // still burning
 
     // Spent. Roll the row's p; on success the material becomes its product.
     // GR_KEEP makes the row a pure timer.
@@ -1201,7 +1201,50 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
                 bm = (bDir == 7u) ? m7 : bm;
                 const int row = gr_reaction_pick(moverRows, bm);
 
-                if (((h >> 24) & 0xFFu) < (uint)gReactions[row].p) {
+                // THE CONNECTED FRONT (PRD_PARITY item 4, second half).
+                //
+                // Count how many of the eight neighbours are the SAME MATERIAL
+                // as the one this cell picked to react with, and let the row's
+                // `clustering` column raise `p` by that much per EXTRA one:
+                //
+                //     p_eff = min(255, p + clustering * (nSame - 1))
+                //
+                // nSame is at least 1 by construction -- bm IS m[bDir] -- so
+                // the term is zero for an isolated contact and the row keeps
+                // its authored rate exactly. `clustering` is 0 on every row but
+                // the four ignition rows, so every other reaction in the world
+                // is bit-identical.
+                //
+                // WHY IT IS THE FIX FOR "fire is scattered pixels". Ignition
+                // was an INDEPENDENT per-cell probability: an oil cell with one
+                // flame beside it and an oil cell with four lit at exactly the
+                // same rate, so the burning region propagated as a probabilistic
+                // bloom and, measured at oilfire's peak, broke into 732 separate
+                // components of which 470 were single cells. Making fuel that is
+                // already surrounded by fire go FIRST is what turns a spray into
+                // a band: the cells behind the front, which have the most fire
+                // neighbours, burn before the loners deep in the pool do.
+                //
+                // COUNTING EQUALITY WITH `bm`, NOT ROW MATCHES. bm is a concrete
+                // material id, already in a register, so this is eight compares
+                // and no table read at all. On a TAG row whose class has more
+                // than one member -- FLAMMABLE is OIL and PLANT -- a mixed
+                // neighbourhood undercounts, which is a deliberate cheapness:
+                // the term is a shape bias, not a rate to be conserved, and it
+                // errs toward the authored `p`.
+                //
+                // FREE ON EVERY CELL THAT IS NOT REACTING. It sits inside the
+                // `hits != 0` arm, which the candidate-row mask already keeps
+                // off the hot path for sand, stone and every material on no
+                // row's mover column.
+                const uint nSame = (uint)((m0 == bm) + (m1 == bm) + (m2 == bm)
+                                        + (m3 == bm) + (m4 == bm) + (m5 == bm)
+                                        + (m6 == bm) + (m7 == bm));
+                const uint pEff  = min(255u, (uint)gReactions[row].p
+                                           + (uint)gReactions[row].clustering
+                                             * (nSame - 1u));
+
+                if (((h >> 24) & 0xFFu) < pEff) {
                     out = gr_intent(bDir, (uint)GR_K_REACT);
                 }
             }

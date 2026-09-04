@@ -1020,7 +1020,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  THE REACTION TABLE.  FIRST MATCH WINS, IN TABLE ORDER.
 //
 //  Column order is fixed by GRReaction in the frozen contract header:
-//     mover, blocker, p, newMover, newBlocker, _pad
+//     mover, blocker, p, newMover, newBlocker, lifetime, clustering, _pad
 //
 //  TWO KINDS OF ROW LIVE HERE, and the blocker column says which:
 //
@@ -1029,7 +1029,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //                  neighbours (PRINCIPLES 5). TWELVE of them, below.
 //
 //    DECAY ROWS    blocker == GR_DECAY. Not a contact at all: a regB budget.
-//                  `_pad[0]` is the LIFETIME in steps, `p` the chance the row
+//                  `lifetime` is the LIFETIME in steps, `p` the chance the row
 //                  fires on each step past it, `newMover` the product.
 //                  Three of them, at the bottom. See GranularCommon.h.
 //
@@ -1149,9 +1149,9 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     // 256/64 = ~4 sub-steps = 33 ms of contact before it fires. That is a
     // hiss, and it is deliberately NOT instantaneous.
     { GR_TAG_MATCH(GR_TAG_DOUSING), GR_LAVA,
-      64 /* fitted:AC7 -- curve above; ~4 steps = 33 ms */, GR_STEAM, GR_STONE, { 0, 0, 0 } },
+      64 /* fitted:AC7 -- curve above; ~4 steps = 33 ms */, GR_STEAM, GR_STONE, 0, 0, 0 },
     { GR_LAVA,  GR_TAG_MATCH(GR_TAG_DOUSING),
-      64 /* fitted:AC7 -- curve above; ~4 steps = 33 ms */, GR_STONE, GR_STEAM, { 0, 0, 0 } },
+      64 /* fitted:AC7 -- curve above; ~4 steps = 33 ms */, GR_STONE, GR_STEAM, 0, 0, 0 },
 
     // ---- WATER PUTS FIRE OUT (PRD criterion 8). Both directions. ---------
     // "Water wins the race against a spreading flame front" is a DESIGN
@@ -1168,7 +1168,7 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     // costs the world no water, because the steam decays back to water below.
     { GR_FIRE,  GR_TAG_MATCH(GR_TAG_DOUSING),
       255 /* ratio: always -- water wins by construction, not by a rate */,
-      GR_STEAM, GR_KEEP,  { 0, 0, 0 } },
+      GR_STEAM, GR_KEEP,  0, 0, 0 },
     // ---- STILL WATER BESIDE A FLAME BOILS (PRD_PARITY item 3, back-edge 3).
     // THE EDGE THAT CLOSES THE WATER LOOP FROM THE HEAT SIDE. The two rows
     // above already turn the FIRE into steam; nothing turned the WATER into
@@ -1228,14 +1228,14 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     { GR_WATER, GR_FIRE,
       128 /* fitted:P3-rain -- curve above; ~2 steps = 17 ms, deliberately
              SLOWER than the 1-step extinguish directly below */,
-      GR_STEAM, GR_STEAM, { 0, 0, 0 } },
+      GR_STEAM, GR_STEAM, 0, 0, 0 },
 
     { GR_TAG_MATCH(GR_TAG_DOUSING), GR_FIRE,
       255 /* ratio: always -- same row, other direction. Still reached by every
              DOUSING material except WATER, which is claimed by the specific
              boiling row above; and still reached for water whenever the flash
              roll fails. */,
-      GR_KEEP,  GR_STEAM, { 0, 0, 0 } },
+      GR_KEEP,  GR_STEAM, 0, 0, 0 },
 
     // ---- PLANT GROWS INTO WATER (PRD criterion 9). ------------------------
     // The COPY verb, and the only row in the file that MAKES a solid.
@@ -1264,7 +1264,7 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     // budget of its own -- engine work. See the handoff.
     { GR_WATER, GR_PLANT,
       1 /* fitted:AC9 -- curve above; THE MINIMUM NON-ZERO VALUE, no headroom */,
-      GR_PLANT, GR_KEEP,  { 0, 0, 0 } },
+      GR_PLANT, GR_KEEP,  0, 0, 0 },
 
     // ---- FIRE SPREADS THROUGH FLAMMABLES (PRD criteria 8, 9). ------------
     // The mover is spent and the blocker catches: the front advances one cell
@@ -1305,12 +1305,67 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     // 656 cells DO survive -- oil that reached the walls and the floor corners
     // ahead of the front, which is a consequence of oil being mobile, not of the
     // fire being weak. The residue is stable and stays 656 out to 20 s.
+    //
+    // THE `clustering` COLUMN IS 255 ON BOTH HALVES, AND 255 IS A STRUCTURAL
+    // END RATHER THAN A FIT (PRD_PARITY item 4, the connected-front half).
+    // The engine adds `clustering * (matching neighbours - 1)` to `p`, so at
+    // 255 the row says exactly one thing:
+    //
+    //     ONE flame beside a fuel cell leaves the authored p untouched.
+    //     TWO or more make ignition CERTAIN.
+    //
+    // That is a relation, not a magnitude -- the ~4-step delay above is
+    // unchanged for an isolated contact, and the only new number is the "or
+    // never" / "or always" end of the family, which this file already treats as
+    // structural. A swept intermediate would have been a dimensional value with
+    // nothing to fit it against beyond the same connectivity readout.
+    //
+    // WHAT IT BUYS, MEASURED on --scene oilfire --size 256, at the step of peak
+    // fire count, from a 1:1 ASCII dump of the whole world:
+    //
+    //                          clustering 0        clustering 255
+    //     fire cells                  1263 @240             871 @175
+    //     with a fire neighbour      0.6279                0.6992
+    //     connected components          732                   378
+    //       largest                      11                   216
+    //       single cells                 470                   262
+    //     stranded oil singletons        310                     9
+    //
+    // The number the item names (the adjacent fraction) moves only 0.63 -> 0.70
+    // and it is a WEAK discriminator -- it reads 0.63 on the build the item
+    // calls "near-zero", and it is nearly flat across the baseline's whole burn
+    // (0.58 to 0.65 from step 120 to 320). The component structure is what
+    // actually changed: the largest connected piece of fire goes from 11 cells
+    // to 216, and the "stray unburned oil singletons stranded in the smoke"
+    // the item also names go from 310 to 9.
+    //
+    // THE MOST LEGIBLE NUMBER, and the one to re-measure if this row is ever
+    // touched: in the 100x40 window the item's visual test names, take each row
+    // that still has an oil edge and ask whether the cell immediately in front
+    // of it is FIRE. While the front crosses that window it is 1 or 2 rows out
+    // of 35-39 before (0.03-0.06, at steps 180/200/220/240) and 38-40 out of 40
+    // after (0.95-1.00, at steps 110/120/130/140/150). The flame stops being
+    // sprinkled through the smoke behind the fuel and becomes a line lying on
+    // it.
+    //
+    // THE COUPLING THIS BUYS IT WITH, stated because it is real and it is not
+    // free: a connected front is a FASTER front. Every cell along it lights on
+    // the same sub-step instead of waiting its own dice roll, so the burn
+    // finishes sooner -- fire peaks at step 175 rather than 240 and the pool is
+    // spent by ~step 200. Lowering `p` does not undo it (swept p = 4..64 at
+    // clustering 255: the peak stays 838..912 and the peak step 175..185),
+    // because `p` governs the FIRST light and the isolated ember, not the
+    // speed of a front that is already connected. The `oilfire fire peak` band
+    // in scenes-regress.sh is re-fitted for this.
     { GR_FIRE,  GR_TAG_MATCH(GR_TAG_FLAMMABLE),
-      64 /* fitted:AC8 -- ~4 steps (33 ms); front speed 39 cells/s, measured */,
-      GR_SMOKE, GR_FIRE,  { 0, 0, 0 } },
+      64 /* fitted:AC8 -- ~4 steps (33 ms); the isolated-contact rate, and
+             unchanged by the clustering column beside it */,
+      GR_SMOKE, GR_FIRE,  0,
+      255 /* ratio: the structural "always" end -- see the note above */, 0 },
     { GR_TAG_MATCH(GR_TAG_FLAMMABLE), GR_FIRE,
       64 /* fitted:AC8 -- same row, other direction; the ignition reference */,
-      GR_FIRE,  GR_SMOKE, { 0, 0, 0 } },
+      GR_FIRE,  GR_SMOKE, 0,
+      255 /* ratio: same row, other direction */, 0 },
 
     // ---- LAVA IGNITES FLAMMABLES (PRD criterion 9). ----------------------
     // Lava is NOT consumed: it is the persistent hazard in the world, and a
@@ -1332,10 +1387,20 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     // trajectories. It is the only PRD edge with no instrument at all.
     { GR_LAVA,  GR_TAG_MATCH(GR_TAG_FLAMMABLE),
       64 /* ratio: 1.00 of the ignition reference. UNEXERCISED BY EVERY SCENE. */,
-      GR_KEEP,  GR_FIRE,  { 0, 0, 0 } },
+      GR_KEEP,  GR_FIRE,  0,
+      255 /* clustering: ratio, tied to the FIRE ignition rows above at 1.00,
+             on the same argument their `p` is tied on -- lava lights things
+             the way fire does, and a front of lava is a front. Like that `p`,
+             UNEXERCISED BY EVERY SCENE, and that is MEASURED rather than
+             assumed: with these two bytes at 255 and at 0, all twelve scenes
+             are bit-identical (counts, mathash and bytehash on every VERIFY
+             line of a 600-step --verify-every 1 run). `mixed` DOES change
+             under this commit, but it changes under the FIRE rows above --
+             setting only the lava pair back to 0 leaves it changed. */, 0 },
     { GR_TAG_MATCH(GR_TAG_FLAMMABLE), GR_LAVA,
       64 /* ratio: 1.00 of the ignition reference. UNEXERCISED BY EVERY SCENE. */,
-      GR_FIRE,  GR_KEEP,  { 0, 0, 0 } },
+      GR_FIRE,  GR_KEEP,  0,
+      255 /* clustering: ratio 1.00 -- same row, other direction. */, 0 },
 
     // ---- LAVA RE-MELTS WHAT IS SOFT ENOUGH (PRD_PARITY item 3, back-edge 2).
     // THE ONLY BACK-EDGE ON THE ROCK SIDE OF THE GRAPH. LAVA + DOUSING ->
@@ -1397,13 +1462,13 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     // 1/16 is a clean ratio to it.
     { GR_LAVA,  GR_TAG_MATCH(GR_TAG_MELTABLE),
       4 /* fitted:P3-melt -- curve above; a front, not a flash */,
-      GR_KEEP,  GR_LAVA,  { 0, 0, 0 } },
+      GR_KEEP,  GR_LAVA,  0, 0, 0 },
     { GR_TAG_MATCH(GR_TAG_MELTABLE), GR_LAVA,
       4 /* fitted:P3-melt -- same row, other direction */,
-      GR_LAVA,  GR_KEEP,  { 0, 0, 0 } },
+      GR_LAVA,  GR_KEEP,  0, 0, 0 },
 
     // =====================================================================
-    //  DECAY ROWS -- blocker == GR_DECAY, _pad[0] == lifetime in steps.
+    //  DECAY ROWS -- blocker == GR_DECAY, the `lifetime` column in steps.
     //  These are the three transitions that must happen with NO PARTNER.
     //  Before the budget channel existed they had to be faked as self-contact
     //  rows ({FIRE,FIRE}, {STEAM,STEAM}, {SMOKE,SMOKE}), which only fired for
@@ -1424,9 +1489,9 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     { GR_FIRE,  GR_DECAY,
       255 /* ratio: crisp, not a tail -- and the reference the other two decay
              rows were pulled up to match */, GR_SMOKE, GR_KEEP,
-      { 24 /* fitted:AC8 -- lifetime, 24 steps = 0.2 s. Six ignite attempts at
+      24 /* fitted:AC8 -- lifetime, 24 steps = 0.2 s. Six ignite attempts at
              the family's ~4-step delay; measured burnout at 2.9 s in
-             --scene oilfire with no unburnt island left. */, 0, 0 } },
+             --scene oilfire with no unburnt island left. */, 0, 0 },
 
     // ---- STEAM RETURNS TO WATER (PRD criterion 7). -----------------------
     // The other half of the quench cycle: water -> steam -> water, closed.
@@ -1451,7 +1516,7 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     { GR_STEAM, GR_DECAY,
       255 /* ratio: crisp. p<255 buys a mean 255/p tail; at the old 192 that
              was 1.3 steps out of 96 and did nothing. */, GR_WATER, GR_KEEP,
-      { 96 /* fitted:AC7 -- lifetime, 96 steps = 0.8 s = ~96 cells of rise */, 0, 0 } },
+      96 /* fitted:AC7 -- lifetime, 96 steps = 0.8 s = ~96 cells of rise */, 0, 0 },
 
     // ---- SMOKE SETTLES INTO ASH (PRD_PARITY item 3, back-edge 1). ---------
     // THIS ROW USED TO DESTROY MATTER AND NO LONGER DOES. It read
@@ -1482,8 +1547,12 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     { GR_SMOKE, GR_DECAY,
       255 /* ratio: crisp. Was 192; see the STEAM row for why that bought
              nothing. */, GR_ASH, GR_KEEP,
-      { 160 /* fitted:AC8, AND RE-FITTED AS P3-ash BECAUSE THE ROW'S PRODUCT
-               CHANGED. This byte used to decide only how long the evidence
+      230 /* fitted:AC8, RE-FITTED AS P3-ash BECAUSE THE ROW'S PRODUCT
+               CHANGED, AND RE-FITTED AGAIN AS P4b BECAUSE THE BURN GOT
+               FASTER. 24 -> 160 -> 230; both re-fits are recorded below in
+               order, because a lifetime is a duration and this row's target is
+               a PICTURE AT A FIXED STEP, so it is a function of how long the
+               fire takes. This byte used to decide only how long the evidence
                hung in the air; it now also decides when the FLOOR appears,
                because the smoke that expires is the ash that lands. Both
                halves have to be true at the moment a viewer looks, which the
@@ -1508,8 +1577,39 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
                smoke still standing over it -- and it keeps AC8's original
                claim unchanged (the smoke outlives the flame; fire is out at
                step ~480 and smoke burns out on every row of the sweep).
-               Terminal ash is 31894 at every value from 80 up. */,
-        0, 0 } },
+               Terminal ash is 31894 at every value from 80 up.
+
+               P4b RE-FIT, 160 -> 230. The connected-front `clustering` column
+               on the ignition rows above makes the burn finish sooner: fire
+               peaks at step 175 instead of 240 and the pool is spent by ~200.
+               At 160 the step-400 picture the fit above was CHOSEN for stopped
+               being true -- 36 cells of smoke over a finished 32507-cell floor,
+               i.e. the grey is gone before the viewer looks. Same protocol,
+               same command, same seed, re-run on the connected front:
+
+                 life   smoke@400   ash@400   ash>smoke at
+                  160          36     32507      step 300
+                  180         280     32263      step 320
+                  200        1542     31001      step 340
+                  210        2723     29820      step 350
+                  220        4425     28118      step 360
+                  230        6890     25653      step 370
+                  240        9837     22706      step 380
+
+               230 reproduces the P3 fit's own chosen balance (7067 smoke over
+               24827 ash, crossing at step 355) as closely as the grid allows:
+               6890 over 25653, crossing at 370. It is picked by matching the
+               target the previous fit set, not by taste, and NOT from the flat
+               top of the curve -- 240 and above saturate at "no smoke has
+               expired yet" and stop being fittable.
+
+               Smoke peak rises with it, 24393 -> 32443, because at this
+               lifetime essentially all the oil is smoke at once before any of
+               it settles. The `oilfire smoke peak` band in scenes-regress.sh is
+               widened for that. Terminal ash is now 32543: the connected front
+               leaves 7 unburnt oil cells instead of 557, so almost the whole
+               pool reaches the floor. */,
+      0, 0 },
 };
 
 #endif // GRANULAR_MATERIALS_H

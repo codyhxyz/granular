@@ -328,7 +328,8 @@ typedef struct {
 //  `mover` and `blocker` each hold either a material id, or GR_TAG_MATCH(t)
 //  meaning "any material carrying tag bit t".
 //  `newMover` / `newBlocker` hold a material id, or GR_KEEP for "unchanged".
-//  `p` is the probability /255 that the row fires once it matches.
+//  `p` is the probability /255 that the row fires once it matches, before the
+//  `clustering` term below is added.
 //
 //  FIRST MATCH WINS, in table order. Put specific rows above tag rows.
 
@@ -343,7 +344,30 @@ typedef struct {
     GR_U8 p;
     GR_U8 newMover;
     GR_U8 newBlocker;
-    GR_U8 _pad[3];
+    /// DECAY ROWS ONLY (blocker == GR_DECAY): the regB budget in steps. Was
+    /// `_pad[0]`, which is why the header above and GranularCommon.h both had to
+    /// explain that a field named pad was live data. Naming it costs nothing and
+    /// the two live columns below stop pretending to be padding.
+    GR_U8 lifetime;
+    /// CONTACT ROWS ONLY: how much this row's `p` rises per EXTRA neighbour of
+    /// the same material as the one it is reacting against.
+    ///
+    ///     p_effective = min(255, p + clustering * (matching neighbours - 1))
+    ///
+    /// 0 -- the value on every row but the four ignition rows -- leaves the row
+    /// exactly as it was, so this column can never perturb a row that does not
+    /// ask for it.
+    ///
+    /// WHAT IT BUYS, and it is a shape, not a rate. Ignition was an INDEPENDENT
+    /// per-cell probability: a fuel cell with one flame beside it and a fuel
+    /// cell with four lit at the same speed, so combustion propagated as a
+    /// probabilistic bloom of isolated cells rather than as a front. The term
+    /// makes fuel that is already surrounded by fire go first, so the burning
+    /// region advances as a connected band instead of dissolving into a spray.
+    /// See ProposeCommit.metal's contact block for the one expression, and the
+    /// FIRE/FLAMMABLE rows in Materials.h for the fit.
+    GR_U8 clustering;
+    GR_U8 _pad;
 } GRReaction;
 
 // ===========================================================================

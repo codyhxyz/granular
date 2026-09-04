@@ -281,10 +281,35 @@ fi=$(echo "$o" | grep '^TRAJ material=fire')
 sm=$(echo "$o" | grep '^TRAJ material=smoke')
 oi=$(echo "$o" | grep '^TRAJ material=oil')
 band "oilfire fire burnout"      "$(val "$fi" burnout)" 1 1
-band "oilfire fire peak"         "$(val "$fi" max)"     900 1700
-band "oilfire smoke peak"        "$(val "$sm" max)"     18000 30000
+# RE-FITTED BY PRD_PARITY 4. Was 900..1700 with a measured 1263. The connected
+# front burns fewer cells at once and finishes sooner -- 871 at seed 1, 907 at
+# seed 7, peaking at step 175 instead of 240 -- because every cell along a
+# connected front lights on the same sub-step instead of queueing behind its own
+# dice roll. The floor is 600 rather than 850 so the band still catches the
+# mechanism dying rather than freezing this tuning.
+band "oilfire fire peak"         "$(val "$fi" max)"     600 1700
+# RE-FITTED BY PRD_PARITY 4, for the smoke lifetime that item re-fitted
+# (160 -> 230, see the SMOKE decay row). At 230 essentially the whole pool is
+# smoke at once before any of it settles into ash, so the peak is the pool.
+band "oilfire smoke peak"        "$(val "$sm" max)"     18000 33000
 band "oilfire smoke burnout"     "$(val "$sm" burnout)" 1 1
 band "oilfire oil consumed"      "$(val "$oi" delta)"   -32534 -28000
+
+# ---- PRD_PARITY item 4: the burning region is a FRONT, not a spray -------
+# THE DISCRIMINATOR IS `largest`, NOT `adj_frac`, and that ordering is the whole
+# point of these two lines. The item states its acceptance as the adjacent
+# fraction, but that number read 0.63 on the build the item calls "near-zero"
+# and is nearly flat across a whole burn (0.58 at step 150 to 0.65 at 320) --
+# a spray dense enough to fill a chamber has plenty of accidental neighbours.
+# The size of the largest 8-connected piece of fire is what actually separates
+# the two, and it moved 15 -> 255 at seed 7 (11 -> 216 at seed 1).
+#
+# BOTH BANDS WERE RUN AGAINST THE PRE-ITEM VALUES AND BOTH FIRE: rebuilding this
+# tree with `clustering` back to 0 gives largest=15 and adj_frac=0.6318, which
+# are below both floors.
+fr=$(echo "$o" | grep '^FRONT material=fire')
+band "oilfire front largest"     "$(val "$fr" largest)"   80 2000
+band "oilfire front adj_frac"    "$(val "$fr" adj_frac)"  0.65 1.0
 
 # ---- PRD criterion 9: the garden -----------------------------------------
 # Plant must GROW (max above its start) and must SURVIVE the fire (burnout=0):
@@ -297,6 +322,11 @@ fi=$(echo "$o" | grep '^TRAJ material=fire')
 band "garden plant survives"     "$(val "$pl" burnout)" 0 0
 band "garden plant final"        "$(val "$pl" last)"    600 3000
 band "garden fire burnout"       "$(val "$fi" burnout)" 1 1
+# The SECOND scene the connected front has to hold on, and it holds a different
+# fuel: garden burns PLANT, which is static, where oilfire burns OIL, which
+# flows. Largest connected fire 12 -> 89 at the same seed.
+fr=$(echo "$o" | grep '^FRONT material=fire')
+band "garden front largest"      "$(val "$fr" largest)"   40 2000
 
 # ---- conservation under the harshest sampling ----------------------------
 # Every step, on the 92%-occupancy scene. A transient that reappears by the end

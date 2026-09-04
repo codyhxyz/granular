@@ -267,6 +267,44 @@ struct SlopeResult {
     }
 }
 
+/// IS THE BURNING REGION A FRONT, OR A SPRAY? (PRD_PARITY item 4.)
+///
+/// The item's own acceptance number is "the fraction of fire cells having at
+/// least one fire cell in their 8-neighbourhood". That number is REPORTED here
+/// but it is a WEAK discriminator and this comment says so rather than letting
+/// the next agent rediscover it: on the pre-item build it already read 0.63,
+/// not the "near-zero" the item predicted, and it is nearly FLAT across that
+/// build's whole burn -- 0.58 at step 150, 0.62 at 220, 0.63 at 240, 0.65 at
+/// 320 -- because a spray of isolated cells dense enough to fill a chamber has
+/// plenty of accidental neighbours.
+///
+/// `largest` IS THE NUMBER THAT SEPARATES THE TWO, and it is why this struct
+/// walks connected components rather than stopping at the adjacency count. A
+/// probabilistic bloom of single cells has a largest connected piece of about
+/// ten cells no matter how many cells are burning; a front that advances as a
+/// band has one piece the length of the boundary it is lying along.
+///
+/// Components are 8-connected, matching the neighbourhood the adjacency
+/// fraction uses and the neighbourhood the kernel's contact probe reads.
+struct FrontResult {
+    var material: Int
+    var step: UInt64
+    var cells: Int
+    /// Cells with at least one same-material cell in their 8-neighbourhood.
+    var adjacent: Int
+    var components: Int
+    var largest: Int
+    var singletons: Int
+
+    var adjFrac: Double { cells == 0 ? 0 : Double(adjacent) / Double(cells) }
+
+    func line() -> String {
+        "FRONT material=\(Cell.name(material)) peak_at=\(step) cells=\(cells) "
+        + "adjacent=\(adjacent) adj_frac=\(String(format: "%.4f", adjFrac)) "
+        + "components=\(components) largest=\(largest) singletons=\(singletons)"
+    }
+}
+
 struct LeakResult {
     /// Per-material count of cells OUTSIDE the sealed region, excluding EMPTY
     /// and STONE (the wall itself lives outside `|dx|+|dy| < r`).
@@ -703,6 +741,60 @@ enum Measure {
     /// obviously, rather than drawing a plausible wrong one.
     static var emissive: [Bool] = Array(repeating: false, count: Int(GR_MAT_MAX))
 
+    /// One 8-connected component walk over the interior for `material`.
+    ///
+    /// O(cells) with an explicit stack -- no recursion, so a chamber-filling
+    /// component cannot blow the stack -- and it is only ever called on a
+    /// sampled step of a `--verify` run, never from `--bench`.
+    static func front(_ v: GridView, material: Int, step: UInt64) -> FrontResult {
+        let n = v.n
+        var isMat = [Bool](repeating: false, count: n * n)
+        var cells = 0
+        for y in 0..<n {
+            for x in 0..<n where v.mat(x, y) == material {
+                isMat[y * n + x] = true
+                cells += 1
+            }
+        }
+        var r = FrontResult(material: material, step: step, cells: cells,
+                            adjacent: 0, components: 0, largest: 0, singletons: 0)
+        if cells == 0 { return r }
+
+        var seen = [Bool](repeating: false, count: n * n)
+        var stack: [Int] = []
+        stack.reserveCapacity(64)
+        for y0 in 0..<n {
+            for x0 in 0..<n {
+                let i0 = y0 * n + x0
+                guard isMat[i0], !seen[i0] else { continue }
+                seen[i0] = true
+                stack.removeAll(keepingCapacity: true)
+                stack.append(i0)
+                var size = 0
+                while let i = stack.popLast() {
+                    size += 1
+                    let x = i % n, y = i / n
+                    var touched = false
+                    for dy in -1...1 {
+                        for dx in -1...1 where !(dx == 0 && dy == 0) {
+                            let nx = x + dx, ny = y + dy
+                            if nx < 0 || ny < 0 || nx >= n || ny >= n { continue }
+                            let j = ny * n + nx
+                            guard isMat[j] else { continue }
+                            touched = true
+                            if !seen[j] { seen[j] = true; stack.append(j) }
+                        }
+                    }
+                    if touched { r.adjacent += 1 }
+                }
+                r.components += 1
+                if size > r.largest { r.largest = size }
+                if size == 1 { r.singletons += 1 }
+            }
+        }
+        return r
+    }
+
     /// RGB8 raster of an interior region, nearest-neighbour downsampled so the
     /// output is at most `maxDim` on its long side. Per-cell brightness is
     /// modulated by regA, the cell is faded toward its decay product by regB,
@@ -997,6 +1089,11 @@ struct SceneProbe {
     /// The step of the last `observe`, so the summary SLOPE line can say
     /// which step it describes.
     private var lastStep: UInt64 = 0
+    /// The FRONT reading at the step where FIRE was most numerous, which is the
+    /// moment PRD_PARITY item 4 states its acceptance at. Kept as the run goes,
+    /// because the peak step is not known in advance.
+    private var peakFront: FrontResult?
+    private var peakFire: Int = -1
 
     init(kind: SceneKind, size: Int, config: MeasureConfig) {
         self.kind = kind
@@ -1026,6 +1123,18 @@ struct SceneProbe {
         quiesceMat.push(stats.matHash, step: step)
         quiesceByte.push(stats.byteHash, step: step)
         traj.push(stats.counts, step: step)
+
+        // FRONT, at the step of peak fire count (PRD_PARITY item 4). Only on
+        // scenes that have a reaction to watch, and only while there IS fire,
+        // so an inert scene pays nothing and a burnt-out one stops paying.
+        if wanted.contains(.reaction) {
+            let fire = Int(stats.counts[Int(GR_FIRE)])
+            if fire > peakFire && fire > 0 {
+                peakFire = fire
+                peakFront = Measure.front(GridView(grid),
+                                          material: Int(GR_FIRE), step: step)
+            }
+        }
 
         if wanted.contains(.leak), let s = geom.seal, let rad = sealRadius {
             let v = GridView(grid)
@@ -1103,6 +1212,7 @@ struct SceneProbe {
         if wanted.contains(.reaction) {
             out.append(contentsOf: traj.lines())
         }
+        if let f = peakFront { out.append(f.line()) }
         return out
     }
 

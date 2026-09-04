@@ -459,7 +459,7 @@ inline bool gr_row_match(uchar col, uint id) {
 //      not a contact row.
 //
 //          mover        the material (or tag class) the budget belongs to
-//          _pad[0]      LIFETIME. regB counts UP once per step; the row becomes
+//          lifetime     LIFETIME. regB counts UP once per step; the row becomes
 //                       eligible to fire when regB reaches this.
 //          p            probability /255 that it fires on each eligible step,
 //                       so a lifetime is a hard floor plus a geometric tail.
@@ -528,7 +528,7 @@ inline int gr_decay_find(uint id) {
 /// channel to be visible, and this is the one number it needs.
 inline uint gr_lifetime(uint id) {
     const int r = gr_decay_find(id);
-    return (r < 0) ? 0u : (uint)gReactions[r]._pad[0];
+    return (r < 0) ? 0u : (uint)gReactions[r].lifetime;
 }
 
 static_assert(GR_REACTION_COUNT <= 32,

@@ -33,7 +33,7 @@ import GranularShaderTypes
 ///      warned that "painted FIRE will be born with zero fuel and die on its
 ///      first step", which is true for a COUNT-DOWN budget. The kernel that
 ///      shipped counts UP (regB is an age; a decay row fires once the age
-///      reaches `_pad[0]`), so regB = 0 means NEWBORN and the brush is correct
+///      reaches the decay row's `lifetime`), so regB = 0 means NEWBORN and the brush is correct
 ///      by construction. That is a coincidence of two independent choices and it
 ///      deserves a test rather than a comment, because inverting either one
 ///      silently makes painted fire vanish on the frame it is born.
