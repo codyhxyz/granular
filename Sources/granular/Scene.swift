@@ -22,7 +22,8 @@ import GranularShaderTypes
 ///              plant pockets. Reactions fire. Kept because it is the cheapest
 ///              end-to-end smoke test that the reaction path runs at all.
 ///
-///   soup       Dense random mix at 92% occupancy over all ten materials.
+///   soup       Dense random mix at 92% occupancy over nine materials (ash is
+///              a product, not a seed -- soup grows its own; see soupTable).
 ///              Maximal write contention and maximal reaction pressure; this is
 ///              the conservation stress scene and the bench worst case.
 ///
@@ -61,6 +62,8 @@ import GranularShaderTypes
 ///              mean-y per material (PRD criterion 6).
 ///
 ///   lavawater  A water pool with a lava blob dropped into it, under a lid.
+///   lavaash    An ash bed with a lava blob dropped into it, and no water, so
+///              the melt back-edge is the only reaction that can fire.
 ///              Measures the stone + steam reaction (PRD criterion 7).
 ///
 ///   oilfire    A connected body of oil in a sealed stone box with a small
@@ -84,6 +87,7 @@ enum SceneKind: String, CaseIterable {
     case vessel
     case layers
     case lavawater
+    case lavaash
     case oilfire
     case garden
 
@@ -98,6 +102,7 @@ enum SceneKind: String, CaseIterable {
         case "vessel", "sealed", "diamond": self = .vessel
         case "layers", "density":       self = .layers
         case "lavawater", "lava-water", "quench": self = .lavawater
+        case "lavaash", "lava-ash", "melt": self = .lavaash
         case "oilfire", "oil-fire", "burn": self = .oilfire
         case "garden", "plant":         self = .garden
         default: return nil
@@ -198,7 +203,7 @@ extension SceneKind {
             g.basin = (b.x0, b.x1)
             g.orderTopToBottom = [Int(GR_OIL), Int(GR_WATER), Int(GR_SAND)]
             return g
-        case .lavawater, .oilfire, .garden:
+        case .lavawater, .lavaash, .oilfire, .garden:
             var g = SceneGeometry(floorY: n - floorH)
             let b = SceneKind.boxInterior(n)
             g.basin = (b.x0, b.x1)
@@ -214,12 +219,12 @@ extension SceneKind {
         case .tank, .tankoil:   return [.level]
         case .vessel:           return [.leak]
         case .layers:           return [.order]
-        case .lavawater, .oilfire, .garden: return [.reaction]
+        case .lavawater, .lavaash, .oilfire, .garden: return [.reaction]
         }
     }
 
     /// The interior column range of the generic stone box used by layers /
-    /// lavawater / oilfire / garden.
+    /// lavawater / lavaash / oilfire / garden.
     static func boxInterior(_ n: Int) -> (x0: Int, x1: Int) {
         let wall = wallThickness(n)
         let x0 = n * 15 / 100
@@ -412,6 +417,7 @@ enum Scene {
             case .vessel:    vessel(c)
             case .layers:    layers(c)
             case .lavawater: lavawater(c)
+            case .lavaash:   lavaash(c)
             case .oilfire:   oilfire(c)
             case .garden:    garden(c)
             case .standard, .mixed: break
@@ -536,15 +542,23 @@ enum Scene {
     }
 
     // -----------------------------------------------------------------------
-    //  soup -- 92% occupancy, all ten materials, no free space to relax into.
+    //  soup -- 92% occupancy, nine materials, no free space to relax into.
     //  Written in parallel because it is the whole grid and it is the scene the
     //  bench uses at 4096 for the worst case.
     // -----------------------------------------------------------------------
 
-    /// Cumulative weights over the ten materials, in permille of the OCCUPIED
-    /// cells. Sand and water dominate so the scene is mostly a granular/liquid
-    /// contention test; the rest are present in enough quantity that every
-    /// reaction row fires within a few steps.
+    /// Cumulative weights in permille of the OCCUPIED cells. Sand and water
+    /// dominate so the scene is mostly a granular/liquid contention test; the
+    /// rest are present in enough quantity that every reaction row fires within
+    /// a few steps.
+    ///
+    /// ASH IS DELIBERATELY NOT SEEDED HERE, and it is not an oversight. Ash is
+    /// a PRODUCT -- the thing smoke becomes -- and soup grows 3866 cells of it
+    /// on its own inside 1500 steps from the smoke and fire it does seed, so
+    /// the melt row and the ash ladder are both exercised without a weight.
+    /// Adding one would change every recorded soup number (the bench baseline,
+    /// the 17900-cell sand figure the strong conservation test quotes) to buy
+    /// coverage the scene already has.
     private static let soupTable: [(cum: UInt32, mat: Int32)] = [
         (300, GR_SAND), (580, GR_WATER), (700, GR_OIL), (780, GR_STONE),
         (860, GR_LAVA), (910, GR_PLANT), (940, GR_FIRE), (970, GR_SMOKE),
@@ -729,6 +743,57 @@ enum Scene {
         let cx = (ix0 + ix1) / 2
         let r = max(4, n * 9 / 100)
         c.disc(cx: cx, cy: floorY - poolH - 2 * r, r: r, GR_LAVA)
+    }
+
+    // -----------------------------------------------------------------------
+    //  lavaash -- THE MELT BACK-EDGE, and the instrument that fits its rate.
+    //
+    //  WHY IT EXISTS. Materials.h has said twice, for two different rows, that
+    //  the most valuable thing the scenes owner could add is a scene that puts
+    //  LAVA in contact with something it reacts with other than water --
+    //  because without one, a probability on such a row cannot be fitted and
+    //  has to be pinned to a family ratio and labelled UNEXERCISED. The melt
+    //  row (LAVA + GR_TAG_MELTABLE -> LAVA, PRD_PARITY item 3) is exactly that
+    //  shape, and neither `mixed` nor `soup` brings the two together reliably:
+    //  measured, `mixed` holds ash at a flat 205 cells from step 1000 to step
+    //  3000 with lava 40 cells away, and in `soup` the lava is quenched by
+    //  water down to 30 cells inside 500 steps before much ash exists.
+    //
+    //  So: a bed of ASH on the floor, and a lava blob dropped into the middle
+    //  of it. No water anywhere, so the quench row cannot fire and the ONLY
+    //  reaction in the scene is the melt pair. The lava count is then a direct
+    //  read of the melt rate: it can only go up, and only by melting ash.
+    //
+    //  IT IS AN INSTRUMENT SCENE, like `tankoil`. It is not a nice thing to
+    //  look at and it is not meant to be.
+    // -----------------------------------------------------------------------
+
+    private static func lavaash(_ c: Canvas) {
+        let n = c.n
+        c.clearInterior()
+
+        let floorH = SceneKind.floorHeight(n)
+        let floorY = n - floorH
+        c.rect(0, floorY, n, n, GR_STONE)
+
+        let wall = SceneKind.wallThickness(n)
+        let bx0 = n * 15 / 100, bx1 = n * 85 / 100
+        let boxTop = n * 8 / 100
+        c.rect(bx0, boxTop, bx0 + wall, floorY, GR_STONE)
+        c.rect(bx1 - wall, boxTop, bx1, floorY, GR_STONE)
+        c.rect(bx0, boxTop, bx1, boxTop + wall, GR_STONE)
+
+        let ix0 = bx0 + wall, ix1 = bx1 - wall
+        let bedH = (floorY - boxTop) * 45 / 100
+        c.rect(ix0, floorY - bedH, ix1, floorY, GR_ASH)
+
+        // The blob arrives as a falling body, exactly as in `lavawater`, so
+        // both directions of the pair are exercised: lava-into-ash on the way
+        // down (lava is the stuck mover once it grounds) and ash-onto-lava
+        // afterwards (a grain resting on the melt is the stuck one).
+        let cx = (ix0 + ix1) / 2
+        let r = max(4, n * 9 / 100)
+        c.disc(cx: cx, cy: floorY - bedH - 2 * r, r: r, GR_LAVA)
     }
 
     // -----------------------------------------------------------------------

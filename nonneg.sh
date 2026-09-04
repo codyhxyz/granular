@@ -46,24 +46,32 @@ echo "$c" | grep -q 'total_delta=0 ' && echo "$c" | grep -q 'stray=0' \
 
 d=$("$BIN" --verify --scene default --size 256 --steps 1000 --seed $SEED \
       --verify-every 1 2>&1 | grep '^CONSERVATION')
-echo "$d" | grep -q 'delta\[empty=0 stone=0 sand=0 water=0 oil=0 lava=0 fire=0 smoke=0 steam=0 plant=0\]' \
+echo "$d" | grep -q 'delta\[empty=0 stone=0 sand=0 water=0 oil=0 lava=0 fire=0 smoke=0 steam=0 plant=0 ash=0\]' \
   && note "conservation  default, per-material exact" ok \
   || note "conservation  default, per-material exact" FAIL
 
 # ---- 1b THE STRONG TEST: per-material min == max across EVERY step ---------
 #
 # Materials on no reaction row in Kernels/Materials.h. Derived by reading the
-# table: every row names LAVA, FIRE, STEAM, SMOKE, PLANT, EMPTY, STONE, WATER
-# (GR_TAG_DOUSING) or OIL (GR_TAG_FLAMMABLE) as a reactant or a product. SAND
-# is the only material on none. WHEN A REACTION ROW IS ADDED THAT TOUCHES SAND,
+# table: every row names LAVA, FIRE, STEAM, SMOKE, PLANT, WATER (GR_TAG_DOUSING),
+# OIL (GR_TAG_FLAMMABLE) or ASH (GR_TAG_MELTABLE) as a reactant or a product.
+# SAND and EMPTY are on none. WHEN A REACTION ROW IS ADDED THAT TOUCHES EITHER,
 # THIS LIST CHANGES IN THE SAME COMMIT -- and a row that adds a new material
 # adds it here unless it reacts.
-NONREACTING="sand"
+#
+# EMPTY JOINED THIS LIST IN THE SAME COMMIT AS ASH (PRD_PARITY item 3). It used
+# to be the product of the SMOKE decay row -- the one row in the file that
+# destroyed matter -- so the empty count moved on every reactive scene. Smoke
+# now settles into ASH instead, no row names GR_EMPTY, and the void is a second
+# witness for this test on the five scenes where sand used to be the only one.
+# That is a strengthening, not a relaxation: if a future row makes empty again,
+# this line has to lose it and the test gets weaker, which is the sanction.
+NONREACTING="sand empty"
 #
 # Scenes where no reactive pair ever co-exists, so EVERY material is invariant.
 # Measured: on these scenes every count is min == max at --verify-every 1.
 INERT_SCENES="default pile tank tankoil vessel layers"
-ALL_SCENES="default mixed soup pile tank tankoil vessel layers lavawater oilfire garden"
+ALL_SCENES="default mixed soup pile tank tankoil vessel layers lavawater lavaash oilfire garden"
 #
 # For each scene, one run at --verify-every 1; `strong_fold` folds every VERIFY
 # line into per-material min/max and checks total and stray on every line. The
@@ -86,7 +94,7 @@ strong_fold() {
         }
         END {
             if (lines != need) bad = bad " lines=" lines "(need " need ")"
-            n = split(must == "ALL" ? "empty stone sand water oil lava fire smoke steam plant" : must, req, " ")
+            n = split(must == "ALL" ? "empty stone sand water oil lava fire smoke steam plant ash" : must, req, " ")
             for (j = 1; j <= n; j++) {
                 k = req[j]
                 if (!(k in mn)) { bad = bad " " k "=missing"; continue }

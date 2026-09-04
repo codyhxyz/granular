@@ -238,6 +238,15 @@ final class GranularMTKView: MTKView {
         switch ch {
         case "0"..."9":
             controls.selectMaterial(Int(String(ch)) ?? 0)
+        // The digits only reach ids 0..9, and the table is no longer ten rows
+        // long (ASH is id 10, added with PRD_PARITY item 3). Cycling is the
+        // GENERIC answer -- it stays correct for the twelfth material as well,
+        // and it keeps the host free of any statement about which ids exist.
+        case "-":
+            controls.selectMaterial((controls.brush.material - 1 + controls.materialCount)
+                                    % controls.materialCount)
+        case "=":
+            controls.selectMaterial((controls.brush.material + 1) % controls.materialCount)
         case "[":
             controls.adjustRadius(-max(1, controls.brush.radius / 8))
         case "]":
@@ -255,7 +264,7 @@ final class GranularMTKView: MTKView {
 }
 
 // ===========================================================================
-//  HUDView -- the whole UI. Ten material rows, one readout, one hint.
+//  HUDView -- the whole UI. One row per material, one readout, one hint.
 // ===========================================================================
 //
 //  Text is AppKit labels layered over the Metal view, not a glyph atlas in the
@@ -349,7 +358,7 @@ final class HUDView: NSView {
         // that is not a fact about the world.
         hint.lineBreakMode = .byTruncatingTail
         hint.stringValue = "drag paint · right-drag erase · ⌥drag pan · scroll zoom · "
-                         + "⇧scroll or [ ] brush · 0-9 material · space pause · . step"
+                         + "⇧scroll or [ ] brush · 0-9 or - = material · space pause · . step"
         setActive(2)
     }
 

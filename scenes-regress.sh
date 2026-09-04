@@ -54,7 +54,7 @@ BIN=${1:-./.build-scenes/release/granular}
 SIZE=${2:-256}
 STEPS=${3:-300}
 SEED=7
-SCENES="default mixed soup pile tank tankoil vessel layers lavawater oilfire garden"
+SCENES="default mixed soup pile tank tankoil vessel layers lavawater lavaash oilfire garden"
 
 if [ ! -x "$BIN" ]; then
     echo "scenes-regress: no binary at $BIN" >&2
@@ -236,6 +236,40 @@ band "lavawater terminal lava"   "$(val "$lv" last)"  626 1044
 band "lavawater steam peak"      "$(val "$st" max)"   136 228
 band "lavawater steam burnout"   "$(val "$st" burnout)" 1 1
 band "lavawater water delta"     "$(val "$wa" delta)"   0 0
+
+# ---- PRD_PARITY item 3: the melt back-edge -------------------------------
+# `lavaash` exists only to make this row fittable (see the melt pair in
+# Materials.h and the scene's own note). No water, so the quench row cannot
+# fire and the lava count is a pure read of the melt rate: 1653 lava dropped
+# into an 18200-cell ash bed, saturating at 19853 when the bed is gone.
+#
+# THE TWO ENDS ARE BOTH FAILURES AND BOTH ARE ASSERTED. `ash burnout` = 1 says
+# the bed IS eventually consumed, so a melt that fizzles (p=1 does not finish
+# inside 100 s) fails. `lava @1s` bands the other end: at the ignition family's
+# p=64 the whole bed is gone in 1.4 s, which reads as an instant swap and not a
+# front, and it puts 16284 cells on this line against the fitted 4075.
+echo "[lavaash 256, 2500 steps] PRD_PARITY 3 -- lava melts what is soft"
+o=$(run lavaash 256 2500 5)
+la=$(echo "$o" | grep '^TRAJ material=lava')
+as=$(echo "$o" | grep '^TRAJ material=ash')
+band "lavaash lava @1s"          "$(echo "$o" | grep '^VERIFY step=120 ' | grep -oE 'lava=[0-9]+' | cut -d= -f2)"  3050 5100
+band "lavaash lava @5s"          "$(echo "$o" | grep '^VERIFY step=600 ' | grep -oE 'lava=[0-9]+' | cut -d= -f2)"  8450 14100
+band "lavaash terminal lava"     "$(val "$la" last)"      19853 19853
+band "lavaash ash burnout"       "$(val "$as" burnout)"   1 1
+
+# ---- PRD_PARITY item 3: combustion is no longer a mass sink --------------
+# The single number the item exists to move. Before SMOKE -> ASH, oilfire ran
+# empty 30860 -> 55688 by step 400: a 32534-cell oil pool deleted into a black
+# chamber. No row in Materials.h names GR_EMPTY any more, so this is now exact
+# rather than merely bounded, and the band is a POINT -- a single cell of void
+# created or destroyed anywhere in a burn fails it.
+echo "[oilfire 256, 400 steps] PRD_PARITY 3 -- combustion conserves matter"
+o=$(run oilfire 256 400 400)
+em=$(echo "$o" | grep '^VERIFY step=400 ' | grep -oE 'empty=[0-9]+' | cut -d= -f2)
+band "oilfire empty @400"        "$em"                    30860 30860
+# NOTE the ` ash=` with a leading space: `mathash=0x...` and `bytehash=0x...`
+# both contain the substring `ash=0`, and without it this reads 0 and fails.
+band "oilfire ash @400"          "$(echo "$o" | grep '^VERIFY step=400 ' | grep -oE ' ash=[0-9]+' | head -1 | cut -d= -f2)"  18000 30000
 
 # ---- PRD criterion 8: fire spreads, smokes, dies -------------------------
 # burnout=1 on fire IS criterion 8 and is exact. The peaks carry the "reads as

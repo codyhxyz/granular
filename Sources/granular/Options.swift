@@ -110,21 +110,22 @@ struct Options {
                          NOTE: margolus is currently UNSUPPORTED -- it is a
                          compiling no-op, see Kernels/Margolus.metal.
       --scene NAME       default | mixed | soup | pile | tank | vessel |
-                         layers | lavawater | oilfire | garden
+                         layers | lavawater | lavaash | oilfire | garden
                          (default: default)
                          default   = stone/sand/water, NO reaction can fire, so
                                      per-material counts are exactly invariant.
                                      This is the scene the conservation claim is
                                      made on, and its step-0 bytes are frozen.
                          mixed     = default plus lava/oil/fire/plant pockets
-                         soup      = 92% occupancy, all ten materials, every
+                         soup      = 92% occupancy, nine materials, every
                                      reaction row under pressure. Bench WORST
                                      CASE: ~2.9x the default scene's cost.
                          pile      = hopper onto a floor; --verify prints REPOSE
                          tank      = 256-wide basin;      --verify prints LEVEL
                          vessel    = sealed 45-deg diamond; --verify prints LEAK
                          layers    = inverted oil/water/sand; prints ORDER
-                         lavawater | oilfire | garden = reaction scenes; TRAJ
+                         lavawater | lavaash | oilfire | garden = reaction
+                         scenes; TRAJ
       --size N           Interior grid edge length, N x N cells (default 2048)
       --steps N          Measured steps (default 200)
       --warmup N         Steps run and discarded before measuring (default 20)

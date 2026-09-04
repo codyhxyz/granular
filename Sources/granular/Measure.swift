@@ -599,6 +599,10 @@ enum Measure {
         ",",  // 7 smoke
         "\"", // 8 steam
         "+",  // 9 plant
+        "a",  // 10 ash -- fire's solid residue. A letter rather than another
+              //    punctuation mark on purpose: ash and smoke are the two ends
+              //    of the same event and "a" next to "," cannot be misread the
+              //    way ";" next to "," could.
     ]
     static func glyph(_ m: Int) -> Character { m < glyphs.count ? glyphs[m] : "?" }
 

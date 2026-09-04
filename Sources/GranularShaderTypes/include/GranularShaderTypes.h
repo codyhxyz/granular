@@ -66,8 +66,9 @@
 #define GR_SMOKE  7
 #define GR_STEAM  8
 #define GR_PLANT  9
+#define GR_ASH    10
 
-#define GR_MAT_COUNT 10
+#define GR_MAT_COUNT 11
 /// Property tables are sized to this and material ids are masked with
 /// GR_MAT_MAX-1 before indexing, so a corrupt byte can never index out of
 /// bounds. Must be a power of two >= GR_MAT_COUNT.
@@ -278,6 +279,20 @@ typedef struct {
 // on the ~10 tags, not the ~20 materials.
 #define GR_TAG_FLAMMABLE  1   // ignites on contact with fire or lava
 #define GR_TAG_DOUSING    2   // quenches lava and fire
+/// MELTABLE -- lava re-melts this material back into lava. It is the PRD's
+/// "hardness column", expressed as the ONE BIT the reaction table can read with
+/// zero engine work: hard enough to survive lava, or not. A graded hardness
+/// would need a magnitude comparison inside the kernel, which is engine work
+/// and a branch on a material property the evaluator does not have.
+/// WHO MAY CARRY IT IS CONSTRAINED, and both exclusions are load-bearing:
+///   * STONE must NOT, ever. The halo ring and every box wall are STONE, and a
+///     wall lava can eat is not a wall -- the sealed-vessel non-negotiable and
+///     the halo-integrity check both die with it.
+///   * SAND must NOT, either. SAND is the only material on no reaction row,
+///     which is what makes it the subject of nonneg.sh's STRONG per-material
+///     min==max conservation test on every reactive scene. Tagging it deletes
+///     that instrument.
+#define GR_TAG_MELTABLE   4
 
 // ---------------------------------------------------------------------------
 //  REACTION TABLE ROW  (the data is in Kernels/Materials.h)

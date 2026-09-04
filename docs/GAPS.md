@@ -435,6 +435,35 @@ the kernel header: the active set must be a **conservative superset** derived fr
 **immutable prior state**, or determinism starts depending on the dirty rect — the same class
 of bug this repo already had once with the absolute-coordinate hash.
 
+**D8 — Two mobile materials of different density, packed with no void, never reach a
+fixed point. Effort: unknown; it is an ENGINE question. Filed by PRD_PARITY P3.**
+Measured, `--verify --scene oilfire --size 256 --seed 7 --steps 12000 --verify-every 1`:
+before P3 that scene reached a byte-exact fixed point at **step 629** (a residue of oil on a
+stone floor in an otherwise empty box). After P3 the box ends **packed** — 31894 ash and 656
+oil, no void anywhere — and it **never quiesces in 12000 steps** on either hash, while every
+material COUNT is frozen from step ~800. A 1:1 region dump at steps 5000/5001/5002 shows what
+moves: a single row at the ash/oil interface in which scattered ash grains swap one or two
+columns sideways, forever. Ash is denser than oil so the swap is legal every step, and the
+pair never finishes sorting.
+
+**This is a pre-existing class, not a P3 defect, and that was checked rather than assumed:**
+`soup` and `mixed` never quiesce on the PRE-P3 binary either, over the same 12000 steps. P3
+did not create the shimmer; it moved `oilfire` from the quiescing set into the non-quiescing
+one, because a burnt-out chamber now contains two mobile materials instead of one.
+
+Why RULE 1 does not already cover it: RULE 1 refuses a lateral move that is not *worth
+something*, and it is stated over **void** — the case it was written for is the tank's partial
+monolayer, where a cell exchanges with a void at the same height. Here the exchange is a
+**density SWAP with another material**, which RULE 1 never looks at. The fix, if one is
+wanted, is the same shape one rung up: a same-height swap that does not reduce the number of
+density inversions is a no-op for the profile and should be refused. That is a kernel rule
+change with a conservation argument attached, which is why it is filed here and not done in a
+data-only pass.
+
+Cost of leaving it: no conservation, determinism or seal exposure — counts are frozen and
+every determinism check passes. It costs the *fixed point*, so any future band of the form
+"scene X quiesces" cannot be written for a packed multi-material scene.
+
 ---
 
 ## What this list is not

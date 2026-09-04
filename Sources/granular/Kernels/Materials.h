@@ -152,6 +152,21 @@
 //  * STONE and SAND appear on NO row in either column. That keeps
 //    gr_can_be_blocker() false for them, which is what keeps the commit pass off
 //    its 8-neighbour scan for every wall cell and every grain of sand.
+//    THE MELT ROW BELOW WAS THE FIRST SERIOUS PRESSURE ON THIS AND IT WAS
+//    REFUSED FOR BOTH OF THEM, on two separate grounds that are worth writing
+//    down because the next agent will want to melt stone:
+//      - STONE. The halo ring and every box wall are stone. A reaction rewrites
+//        the BLOCKER cell from the blocker's own thread, and halo cells are
+//        never dispatched, so a lava-melts-stone row would rewrite interior
+//        walls (the vessel non-negotiable) while leaving the halo alone. A wall
+//        lava can eat is not a wall.
+//      - SAND. Sand is the only material on no reaction row, and that is not a
+//        coincidence any more -- it is what makes it the SUBJECT of nonneg.sh's
+//        STRONG per-material min==max conservation test on the five reactive
+//        scenes. Put sand on a row and the strong test loses its only witness
+//        there. PRD_PARITY item 3's acceptance says in as many words that no
+//        material that was invariant may stop being invariant.
+//    So the meltable class is ASH, which is new and therefore costs neither.
 //
 //  ==========================================================================
 //  THE ONE COUPLING THAT IS NOT OBVIOUS: MOBILITY SUPPRESSES REACTIONS
@@ -190,6 +205,25 @@
 //    scene     3 rows      12 rows     delta
 //    default   0.9819 ms   1.1232 ms   +14%   (no row can fire in this scene)
 //    soup      2.8222 ms   4.1190 ms   +46%   (maximum reaction pressure)
+//
+//  RE-MEASURED WHEN THE TABLE WENT FROM 12 ROWS TO 15 AND FROM 10 MATERIALS TO
+//  11 (PRD_PARITY item 3: the three back-edges and ASH). Same protocol, A/B
+//  against a worktree build of the previous commit, runs alternated, min of 4,
+//  2048^2 --steps 100 --warmup 20 --batch 8:
+//
+//    scene     12 rows     15 rows     delta
+//    default   2.1179 ms   2.1197 ms   +0.1%
+//    soup      3.8381 ms   3.9932 ms   +4.0%   261 -> 250 steps/s
+//    tank      1.3202 ms   1.2979 ms   -1.7%   (noise; tank has no ash and no
+//                                               reaction, so this is drift)
+//    oilfire   1.9873 ms   2.0188 ms   +1.6%
+//
+//  +4.0% on the worst scene in the repository, which is 250 steps/s against
+//  PRD criterion 11's 60 -- a 4.2x margin. The shape predicted below holds:
+//  the three new rows land on LAVA, WATER and ASH, and ASH is the only new
+//  material that pays (it is on the mover AND blocker side of the melt pair),
+//  so `soup` -- the only bench scene that grows a large ash population while
+//  lava is still alive -- is where the cost shows up.
 //
 //  Split by pass on soup: propose +46%, commit +5%. It is almost entirely the
 //  propose pass, which is where the eight-neighbour contact scan lives. The
@@ -307,14 +341,32 @@
 //        4   PLANT     ~700    green plant tissue / softwood
 //        5   OIL       ~900    light crude / vegetable oil
 //        6   WATER     1000    the reference
-//        7   SAND      2650    quartz GRAIN, not bulk -- a cell is one grain
-//        8   LAVA      2800    basaltic melt
-//        9   STONE     3000    solid basalt   (denser than its own melt: true)
+//        7   ASH       ~2300   ash PARTICLE, not bulk -- see below
+//        8   SAND      2650    quartz GRAIN, not bulk -- a cell is one grain
+//        9   LAVA      2800    basaltic melt
+//       10   STONE     3000    solid basalt   (denser than its own melt: true)
 //
-//  The three consequences that are the game (all free, all pure rank):
+//  ASH'S RANK IS THE ONE THAT LOOKS WRONG AND IS NOT. A shovel of wood ash has
+//  a BULK density of 400-700 kg/m^3, which would put it under water and float
+//  it. That number is mostly the air between the flakes, and this column has
+//  never been a bulk column: the SAND row says so in as many words ("quartz
+//  GRAIN, not bulk -- a cell is one grain"). One cell is one particle, and an
+//  ash particle is mineral residue at ~2100-2600 kg/m^3. So ash sinks in water
+//  and sand sinks through ash, which is also what the screen wants: a burnt-out
+//  chamber should end with a floor of ash, not a raft of it.
+//
+//  RANKS 7..9 WERE RENUMBERED TO OPEN THE SLOT (sand 7->8, lava 8->9, stone
+//  9->10, and the unused rows with them). The column is read only through `<`
+//  and `>` (gr_density, pc_can_enter), never as a magnitude, so the renumber is
+//  behaviour-preserving BY CONSTRUCTION -- and it was checked, not assumed:
+//  `layers` still reports ordered=1, and default / pile / tank / tankoil are
+//  bit-identical (mathash AND bytehash) across the change.
+//
+//  The four consequences that are the game (all free, all pure rank):
 //      OIL < WATER   -> oil floats on water                    (PRD crit. 6)
 //      SAND > WATER  -> sand sinks through water               (PRD crit. 6)
 //      LAVA > WATER  -> water sits on lava and quenches it     (PRD crit. 7)
+//      SAND > ASH    -> sand sinks through a bed of ash
 //
 //  Two ranks are UNREAD by the engine and are recorded for honesty only:
 //  PLANT and FIRE are `displaceable = 0`, and pc_can_enter() rejects on
@@ -337,7 +389,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  Appears on NO reaction row, in either column, on purpose: a stone wall that
 //  can be consumed is not a wall, and gr_can_be_blocker(STONE) staying false
 //  keeps the commit pass off the 8-neighbour scan for every wall cell.
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0,
+    {  10 /* rank */, GR_LADDER_STATIC, 0, 0, 0,
           0 /* ratio: never */,   0 /* ratio: never */, 0,
          96,  94,  90,
           2 /* travel: unread -- static ladder, never enters the scan */,
@@ -425,7 +477,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  1000) and nothing else. Both bytes below are now fitted to the same
 //  secondary target, and the target is honest: the steepest visible pour that
 //  still reaches its fixed point in a bounded time.
-    {   7 /* rank */, GR_LADDER_GRANULAR, 0, 1, 0,
+    {   8 /* rank */, GR_LADDER_GRANULAR, 0, 1, 0,
          32 /* fitted:AC4-pour -- curve above. The POUR knob, not the angle
                knob: 75.6 deg at step 1000 (8.3 s), slumping through 43 at
                2000. 255 collapses the cone before anyone can see it stand;
@@ -725,7 +777,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  stone, steam peaking at 429 and every cell of it back to water, done in 8 s.
 //  IF AC7 EVER NEEDS SHAPING AGAIN, THE KNOB IS THE QUENCH PROBABILITY ON THE
 //  REACTION ROW, NOT THIS BYTE.
-    {   8 /* rank */, GR_LADDER_LIQ(2) /* disp 2 */, 0, 1, 0,
+    {   9 /* rank */, GR_LADDER_LIQ(2) /* disp 2 */, 0, 1, 0,
         255 /* ratio: always -- the liquid family value, same as water and oil.
                Was 128; swept 0/32/128/255 and the effect is <=10% and
                non-monotone, so it was an unfittable knob and is now pinned. */,
@@ -891,15 +943,60 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
           2 /* travel: unread -- static ladder, never enters the scan */,
           0 /* interiorMobile: unread -- static ladder, never a mover */ },
 
-//  ---- 10..15  UNUSED. Inert, non-void, non-displaceable, untagged, and
+//  ---- 10  ASH -- what fire leaves. THE ROW THAT STOPS COMBUSTION BEING A
+//  ---- MASS SINK (PRD_PARITY item 3, back-edge 1).
+//
+//  WHY A MATERIAL AND NOT JUST A LONGER SMOKE LIFETIME. Before this row the
+//  terminal edge of the whole combustion chain was SMOKE -> EMPTY, so every
+//  burn DELETED matter: --scene oilfire turned a 32534-cell oil pool into 656
+//  cells of litter in a black chamber, empty 30860 -> 55688 by step 400. The
+//  world could only run down. Smoke now condenses into a falling powder
+//  instead, and the chain FLAMMABLE -> FIRE -> SMOKE -> ASH conserves matter
+//  end to end: after this row NO reaction row in the file names EMPTY at all,
+//  so the empty count is invariant on every scene, exactly like sand's.
+//
+//  IT EARNS ITS SLOT UNDER PRINCIPLES 4, which is the bar a new material has to
+//  clear: it is what fire leaves (a product nothing else produces), it BURIES
+//  things (a powder that lands on top of whatever burned), and it is the first
+//  material to make lava a two-way street -- see GR_TAG_MELTABLE below.
+//
+//  MOBILITY IS A RATIO, NOT A FIT, AND THE MISSING INSTRUMENT IS NAMED. Ash is
+//  the second member of the powder family, and the only repose instrument in
+//  the repository is `--scene pile`, which loads SAND. There is therefore no
+//  measurement that can distinguish an ash pile from a sand pile today, so per
+//  PRINCIPLES 12 both bytes are pinned to the powder family reference (SAND's
+//  fitted 32) rather than given tuned-looking magnitudes. THE MISSING
+//  INSTRUMENT, for whoever owns Scene.swift: `pile` with a material argument.
+//  Real angles of repose do differ -- dry sand ~34 deg, wood ash ~40 deg,
+//  because ash is cohesive -- and expressing that means moving the DISPERSION
+//  CLASS (the angle is arctan(1/disp) and is structural), not these two bytes.
+    {   7 /* rank -- see the ash note in the density table above; this is a
+               PARTICLE density, so ash sinks in water and sand sinks
+               through ash */,
+        GR_LADDER_GRANULAR /* disp 2 -> 26.57 deg, sand's class */, 0, 1, 0,
+         32 /* ratio: 1.00 of SAND, the powder family reference. No instrument
+               in the repository measures an ash pile; see the note above. */,
+         32 /* ratio: 1.00 of SAND, same argument, same missing instrument. */,
+        GR_TAG_MELTABLE,
+        134, 122, 112 /* presentation: a warm mid grey. Separated from STONE
+               (96,94,90 -- cooler and darker) and from SMOKE (168,164,170 --
+               lighter and bluer) on purpose, because ash is the thing smoke
+               becomes and the two must not read as the same material. */,
+          2 /* travel: 1/32 of water, the powder value. Dispersion 2 already
+                 bounds every landing spot to distance 2; same argument as the
+                 SAND row. */,
+          0 /* interiorMobile: 0. A POWDER, so the BCRE two-phase argument on
+                 the SAND row applies verbatim -- a buried grain having no legal
+                 move is the model, not a defect. */ },
+
+//  ---- 11..15  UNUSED. Inert, non-void, non-displaceable, untagged, and
 //  ---- magenta so a corrupt material byte is instantly visible on screen.
 //  ---- gr_mat() masks a corrupt byte into this range; it must land here.
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
-    {   9 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
+    {  10 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
+    {  10 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
+    {  10 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
+    {  10 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
+    {  10 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0 },
 };
 
 // ---------------------------------------------------------------------------
@@ -912,15 +1009,15 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //
 //    CONTACT ROWS  keyed on the ordered pair (mover, blocker). Fire when the
 //                  mover could not move AND the blocker is one of its eight
-//                  neighbours (PRINCIPLES 5). Nine of them, below.
+//                  neighbours (PRINCIPLES 5). TWELVE of them, below.
 //
 //    DECAY ROWS    blocker == GR_DECAY. Not a contact at all: a regB budget.
 //                  `_pad[0]` is the LIFETIME in steps, `p` the chance the row
 //                  fires on each step past it, `newMover` the product.
 //                  Three of them, at the bottom. See GranularCommon.h.
 //
-//  Decay rows are skipped by every contact scan, so the nine contact rows are
-//  all the per-neighbour work in the world.
+//  Decay rows are skipped by every contact scan, so the twelve contact rows
+//  are all the per-neighbour work in the world.
 //
 //  Rows are authored over TAG CLASSES wherever the class has more than one
 //  member (PRINCIPLES 8): GR_TAG_FLAMMABLE covers OIL and PLANT with one row
@@ -954,7 +1051,7 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  in a way that looks like "fire does nothing".
 // ---------------------------------------------------------------------------
 
-#define GR_REACTION_COUNT 12
+#define GR_REACTION_COUNT 15
 
 GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
 
@@ -1055,8 +1152,72 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     { GR_FIRE,  GR_TAG_MATCH(GR_TAG_DOUSING),
       255 /* ratio: always -- water wins by construction, not by a rate */,
       GR_STEAM, GR_KEEP,  { 0, 0, 0 } },
+    // ---- STILL WATER BESIDE A FLAME BOILS (PRD_PARITY item 3, back-edge 3).
+    // THE EDGE THAT CLOSES THE WATER LOOP FROM THE HEAT SIDE. The two rows
+    // above already turn the FIRE into steam; nothing turned the WATER into
+    // steam, so heat could not move water anywhere and the only steam in the
+    // world came from lava. With this row the loop water -> steam -> water has
+    // a second, common driver, and steam made at the waterline rises ~96 cells
+    // (the STEAM decay lifetime) before raining back.
+    //
+    // IT IS DELIBERATELY ONE-SIDED, WHICH THE PAIRING RULE ABOVE FORBIDS BY
+    // DEFAULT, so here is the exemption and its reason. The mirror
+    // { FIRE, WATER, p, STEAM, STEAM } would sit above { FIRE, DOUSING } and
+    // shadow it, which would replace the extinguish's structural 255 -- "water
+    // wins by construction, not by a rate" -- with a rate. Extinguishing stays
+    // two-sided and unconditional; only the BOILING is one-sided, and it is the
+    // same asymmetry, for the same reason, as the PLANT growth row: the mover
+    // has to be stuck to reach the scan, so only STILL water boils. Water
+    // flowing past a flame is quenching it, not sitting in it.
+    //
+    // MASS: 1 water + 1 fire -> 2 steam -> 2 water. The water count is
+    // therefore UNCHANGED by a flash in the long run (it spends one cell and
+    // gets the flame's cell back), which is the same +1 water per extinguished
+    // flame the { FIRE, DOUSING } row already produced. No new source.
+    //
+    // THE FIT. --scene garden --size 256 --seed 7 --steps 3000
+    //          --verify-every 5, reading the steam TRAJ peak (what the row
+    //          BUYS: water lifted into the air as a plume) against the plant
+    //          TRAJ min (what it COSTS: bed the fire ate while a water cell
+    //          that would have quenched it boiled away instead).
+    //
+    //     p      steam pk   plant min   plant@3000   fire pk   fire out
+    //     0         75         38          1258        532       yes
+    //     8         77         39          1420        532       yes
+    //    24         81         39          1170        532       yes
+    //    64         94         38          1227        532       yes
+    //   128        103         36          1432        532       yes
+    //   255        116         35          1496        532       yes
+    //
+    // p = 0 IS NOT THE SAME AS NOT HAVING THE ROW, which is why it is on the
+    // curve: a specific row shadows the tag row below it whatever its p, so
+    // even at 0 water-as-mover stops extinguishing and only fire-as-mover
+    // does. The baseline (no row at all) reads steam pk 77, plant min 38.
+    //
+    // Monotone on both columns and NO KNEE, so the value is not chosen by an
+    // optimum -- there isn't one -- but by the RELATION the file has to keep
+    // true. The delay model at the head of this table is delay ~= 256/p:
+    //
+    //        EXTINGUISH  p=255  ~1 step      a flame beside water is out
+    //        BOIL        p=128  ~2 steps     the water it was standing in
+    //
+    // Boiling must be STRICTLY SLOWER than extinguishing or "water wins by
+    // construction" stops being true of the file, and 255 is exactly the value
+    // that erases the ordering. 128 is the largest value that keeps it, and it
+    // takes 68% of the available steam gain (28 of the 41 cells between p=0
+    // and p=255). The plant-min column shows no signal to trade against: it
+    // moves 38 -> 36 across the whole sweep, on a bed the fire burns from 6214
+    // to under 40 at every value, and plant@3000 is non-monotone noise.
+    { GR_WATER, GR_FIRE,
+      128 /* fitted:P3-rain -- curve above; ~2 steps = 17 ms, deliberately
+             SLOWER than the 1-step extinguish directly below */,
+      GR_STEAM, GR_STEAM, { 0, 0, 0 } },
+
     { GR_TAG_MATCH(GR_TAG_DOUSING), GR_FIRE,
-      255 /* ratio: always -- same row, other direction */,
+      255 /* ratio: always -- same row, other direction. Still reached by every
+             DOUSING material except WATER, which is claimed by the specific
+             boiling row above; and still reached for water whenever the flash
+             roll fails. */,
       GR_KEEP,  GR_STEAM, { 0, 0, 0 } },
 
     // ---- PLANT GROWS INTO WATER (PRD criterion 9). ------------------------
@@ -1159,6 +1320,71 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
       64 /* ratio: 1.00 of the ignition reference. UNEXERCISED BY EVERY SCENE. */,
       GR_FIRE,  GR_KEEP,  { 0, 0, 0 } },
 
+    // ---- LAVA RE-MELTS WHAT IS SOFT ENOUGH (PRD_PARITY item 3, back-edge 2).
+    // THE ONLY BACK-EDGE ON THE ROCK SIDE OF THE GRAPH. LAVA + DOUSING ->
+    // STONE is one-way and STONE is on no row, so before this pair lava was a
+    // CONSUMABLE: every scene spent its lava once and then had none. It is
+    // supposed to be the persistent hazard in the world (see the LAVA/FLAMMABLE
+    // note above, which says so and was not true of the graph).
+    //
+    // WHAT IS MELTABLE IS A TAG, AND IT IS A ONE-BIT HARDNESS. See
+    // GR_TAG_MELTABLE in GranularShaderTypes.h for why the bit is one bit and
+    // why STONE and SAND may never carry it (the halo/vessel seal, and the
+    // strong conservation test's only witness). Today the class is ASH alone,
+    // so the cycle that closes is
+    //     flammable -> fire -> smoke -> ASH -> lava -> stone
+    // and the rock half of it -- stone -> lava -- is still open. That is stated
+    // rather than glossed: this pair makes lava a hazard that GROWS on the
+    // residue of a fire, not a full rock cycle.
+    //
+    // BOTH DIRECTIONS, per the pairing rule. A lava blob creeping over a bed of
+    // ash is the stuck one; a grain of ash resting on a lava surface is the
+    // stuck one. Deleting either half loses a direction.
+    // THE FIT, AND THE SCENE THAT MAKES IT POSSIBLE. `--scene lavaash` was
+    // added with this row (Scene.swift) for the reason this file has asked for
+    // twice: a lava row with no scene behind it cannot be fitted and has to be
+    // pinned and labelled UNEXERCISED, which is what happened to the two
+    // LAVA/FLAMMABLE rows above. lavaash is a 244-wide bed of 18200 ASH cells
+    // with a 1653-cell lava blob dropped into it and NO WATER, so the quench
+    // row cannot fire and the lava count is a direct read of the melt rate --
+    // it can only go up, and only by melting ash.
+    //
+    //   --verify --scene lavaash --size 256 --seed 7 --steps 12000
+    //            --verify-every 5     (1 s = 120 steps; the bed is 18200 cells
+    //                                  and lava saturates at 19853)
+    //
+    //     p     lava@1s  @5s    @10s   @25s   @100s   bed gone at
+    //     1      2259    3399    4448   7557  19768   not by 100 s
+    //     2      2873    5533    7712  13925  19853   5700  (47 s)
+    //     4      4075   11269   16142  19853  19853   2100  (17.5 s)
+    //     8      5978   17793   19853  19853  19853   1015  (8.5 s)
+    //    16      8554   19853   19853  19853  19853    490  (4.1 s)
+    //    32     12495   19853   19853  19853  19853    205  (1.7 s)
+    //    64     16284   19853   19853  19853  19853    170  (1.4 s)
+    //
+    // THE MELT IS AUTOCATALYTIC -- every melted cell is new lava that melts
+    // more -- so this is a FRONT SPEED, not a per-cell delay, and the curve is
+    // far steeper than the 256/p model at the head of the table. That is why
+    // it lands two family steps below the ignition reference instead of at it:
+    // at 64, the rate lava lights a flammable, a whole bed is gone in 1.4 s,
+    // which is the "instant swap" AC7 rejects in as many words.
+    //
+    // 4 SELECTS on the same three-part test AC7 states for the quench:
+    //   * not an instant swap -- 13% of the bed at 1 s, and a front you can
+    //     watch cross the box;
+    //   * reads as a reaction -- 53% at 5 s;
+    //   * not a fizzle -- finished at 17.5 s, against p=2's 47 s and p=1's
+    //     never.
+    // It is also the physical ordering: melting a solid is far more expensive
+    // than lighting a fuel, so melt (4) << ignite (64) is the right sign, and
+    // 1/16 is a clean ratio to it.
+    { GR_LAVA,  GR_TAG_MATCH(GR_TAG_MELTABLE),
+      4 /* fitted:P3-melt -- curve above; a front, not a flash */,
+      GR_KEEP,  GR_LAVA,  { 0, 0, 0 } },
+    { GR_TAG_MATCH(GR_TAG_MELTABLE), GR_LAVA,
+      4 /* fitted:P3-melt -- same row, other direction */,
+      GR_LAVA,  GR_KEEP,  { 0, 0, 0 } },
+
     // =====================================================================
     //  DECAY ROWS -- blocker == GR_DECAY, _pad[0] == lifetime in steps.
     //  These are the three transitions that must happen with NO PARTNER.
@@ -1210,12 +1436,19 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
              was 1.3 steps out of 96 and did nothing. */, GR_WATER, GR_KEEP,
       { 96 /* fitted:AC7 -- lifetime, 96 steps = 0.8 s = ~96 cells of rise */, 0, 0 } },
 
-    // ---- SMOKE FADES. ----------------------------------------------------
-    // THE ONLY ROW IN THIS FILE THAT DESTROYS MATTER. An AUTHORED write
-    // (PRINCIPLES 7), and deliberate: without it a sealed box fills with
-    // permanent smoke and every burn leaves a monument. Interior cell COUNTS
-    // still balance -- EMPTY is a counted material, so --verify's total_delta
-    // stays 0 -- but the smoke count falls, which is the point.
+    // ---- SMOKE SETTLES INTO ASH (PRD_PARITY item 3, back-edge 1). ---------
+    // THIS ROW USED TO DESTROY MATTER AND NO LONGER DOES. It read
+    // { GR_SMOKE, GR_DECAY, 255, GR_EMPTY, ... } and was described as "the only
+    // row in this file that destroys matter ... without it a sealed box fills
+    // with permanent smoke and every burn leaves a monument". The monument was
+    // the right worry and the wrong fix: deleting the matter made the whole
+    // combustion chain a MASS SINK, so every scene drained to void -- oilfire
+    // ran 32534 oil cells down to 656 in 3.3 s and ended empty=55688 out of
+    // 65536, a black chamber you cannot build anything in. Smoke now condenses
+    // into ASH, a falling powder, so a burn leaves a floor rather than a hole.
+    // AFTER THIS CHANGE NO ROW IN THE FILE NAMES GR_EMPTY, which makes the
+    // empty count invariant on every scene -- a second witness for nonneg.sh's
+    // strong per-material test, where sand used to be the only one.
     // Longest lifetime in the table: smoke is the EVIDENCE that fire ran
     // (PRD, material 7), so it has to outlive the fire by a lot. 160 steps is
     // ~7 flame lifetimes = 1.3 s, and the measurement backs it: in --scene
@@ -1224,15 +1457,42 @@ GR_TABLE GRReaction gReactions[GR_REACTION_COUNT] = {
     // 1.5x, which is the point of the row.
     // p = 255 for the same reason as steam: the "soft edge" the old 192
     // claimed was a mean tail of 1.3 steps out of 160 (0.8%), i.e. nothing.
-    // NOTE FOR THE INTEGRATOR: the resulting EMPTY cell keeps the old regA and
-    // flags bytes rather than being canonical all-zero. Nothing reads either
-    // (Render.metal skips the regA jitter for void), but "empty implies zero
-    // bytes" is no longer true outside a freshly generated scene.
+    // NOTE FOR THE INTEGRATOR, NOW OBSOLETE AND KEPT AS A RECORD: this row used
+    // to leave an EMPTY cell carrying the old regA and flags bytes rather than
+    // a canonical all-zero void, which meant "empty implies zero bytes" was no
+    // longer true outside a freshly generated scene. It produces ASH now, so
+    // the row manufactures no void at all and the caveat is gone.
     { GR_SMOKE, GR_DECAY,
       255 /* ratio: crisp. Was 192; see the STEAM row for why that bought
-             nothing. */, GR_EMPTY, GR_KEEP,
-      { 160 /* fitted:AC8 -- lifetime, 160 steps = 1.3 s; measured to outlive
-               the flame by 1.5x in --scene oilfire */, 0, 0 } },
+             nothing. */, GR_ASH, GR_KEEP,
+      { 160 /* fitted:AC8, AND RE-FITTED AS P3-ash BECAUSE THE ROW'S PRODUCT
+               CHANGED. This byte used to decide only how long the evidence
+               hung in the air; it now also decides when the FLOOR appears,
+               because the smoke that expires is the ash that lands. Both
+               halves have to be true at the moment a viewer looks, which the
+               PRD_PARITY item 3 visual test pins at step 400 (3.3 s):
+
+                 --verify --scene oilfire --size 256 --seed 7 --steps 3000
+                          --verify-every 5
+
+                 life   smoke pk   smoke@400   ash@400   ash>smoke at
+                   40      8149           2     31900     step 145
+                   80     14771         164     31730     step 270
+                  160     24393        7067     24827     step 355
+                  240     29944       21358     10536     step 435
+
+               40 and 80 dump the whole burn onto the floor before the flame is
+               even out -- smoke peaks at a third of its proper size and there
+               is nothing left in the air to see. 240 is the opposite: at step
+               400 the chamber is 21358 cells of smoke over a floor that has
+               barely started, so the visual test would show a grey room and
+               not a burnt one. 160 is the only value tested at which BOTH are
+               true at step 400 -- a 24827-cell ash floor AND 7067 cells of
+               smoke still standing over it -- and it keeps AC8's original
+               claim unchanged (the smoke outlives the flame; fire is out at
+               step ~480 and smoke burns out on every row of the sweep).
+               Terminal ash is 31894 at every value from 80 up. */,
+        0, 0 } },
 };
 
 #endif // GRANULAR_MATERIALS_H
