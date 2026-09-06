@@ -6,6 +6,10 @@ priority order, plus the constraints each one runs into. It is a plan, not a rec
 everything here marked HYPOTHESIS has not been measured yet, and the test that would
 settle it is written next to it.
 
+This document is public on purpose. It names the places this project is currently behind,
+including one where it misses its own performance floor, because a roadmap that only lists
+wins is not a roadmap.
+
 ---
 
 ## 0 -- STANDING DEBT: soup is 0.1% under its own floor
@@ -164,9 +168,10 @@ exercise on machinery already trusted, instead of two unknowns at once.
 
 ### On borrowing the liquid glass effect
 
-Source: `~/code/claude/infinite-liquid-glass` -- an infinite draggable brick-staggered grid
-of rounded-rect glass tiles, each a thick refractive lens over its own video or photo,
-wrapped onto a large sphere.
+Source: [infinite-liquid-glass](https://github.com/codyhxyz/infinite-liquid-glass), demo at
+[infiniteglass.codyh.xyz](https://infiniteglass.codyh.xyz) -- an infinite draggable
+brick-staggered grid of rounded-rect glass tiles, each a thick refractive lens over its own
+video or photo, wrapped onto a large sphere.
 
 **The technique maps almost perfectly** -- swap "its own video" for "its own live
 simulation region" and that is the terrarium.
