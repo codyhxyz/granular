@@ -260,41 +260,88 @@ rule: test `emissive` first, or lava classifies as a powder. Cost is two extra b
 
 ## 4 -- SHADERS
 
-### The 80/20
+**CORRECTION, 2026-09-05, second one in this document.** The first version of this section
+said the 80/20 was "bloom plus a coarse light field, emitters as sources and opacity as
+obstruction", and listed velocity smear as a cheap extra. An investigation that rendered
+real frames of our own scenes and built the treatments over them found that **the light
+field has an undeclared data dependency** and that **velocity smear cannot do the one thing
+this genre needs it for**. Both corrections are measurements, not opinions. The comparison
+is an interactive artifact; the numbers below are from our own frames.
 
-Two passes, and the second one reuses machinery that already exists:
+### Ship BLOOM FIRST, and alone
 
-1. **Bloom on emissives.** P4 shipped a per-cell emissive halo. A real bright-pass,
-   downsample, blur and composite chain is one full-screen pass and it is the single
-   largest visual return in this list. Fire and lava change character completely.
-2. **A COARSE LIGHT FIELD, and this is the insight worth acting on: it is the same shape
-   as the pressure field P6 already built.** The 4:1 grid, the 16:1 gather reduction, the
-   double-buffered advance, the view mode -- all of that infrastructure exists and is
-   already proved deterministic and conservation-safe. A light field is a scalar on the
-   same grid with emitters as sources and opacity as obstruction, which is structurally the
-   pressure solve with different inputs. **Building the second field costs a fraction of
-   what the first one did.** Fire and lava lighting the cave around them is what separates
-   the look of Noita from the look of a grid of coloured cells.
+The roadmap had bloom and the light field as a pair. They are not a pair, and the reason is
+a count nobody had taken. Emitters are SPECKLE, not regions:
 
-Cheap extras once those land: heat shimmer as a refraction offset over hot cells, and a
-velocity smear now that the field carries velocity.
+    oilfire @100    139 fire cells in 65,536
+    garden  @40     205 fire cells in 65,536
 
-### The 100%
+**Bloom at full resolution is the operator that turns speckle into a front. A 4:1 field
+reduces 139 cells to a few dozen coarse cells and loses the shape before it ever sees it.**
+So bloom is not merely first by cost, it is first by dependency: it is the thing that makes
+emitters read as fire at all.
 
-- **2D global illumination via radiance cascades.** This is the current state of the art
-  for exactly this problem shape and a falling sand world is close to its ideal case:
-  dense dynamic emitters, dynamic occluders, 2D. It subsumes the light field above.
-- Volumetric shafts through smoke, which falls out of GI nearly free.
-- Per-material shading models: liquid specular, metallic sheen, subsurface for gels.
-- Screen-space refraction through water and glass.
-- An additive spark and ember layer, which shares the fixed-capacity particle machinery
-  that splash and true air transport also need. Three features, one subsystem.
+TWO FACTS FROM `Render.metal` THAT BELONG IN THE TICKET, both verified in the source:
+- `cc = saturate(cc + g * gain)` at the composite. **Fire is ALREADY CLIPPED AT 1.0**, so
+  bloom's real prerequisite is an RGBA16F intermediate to hold values above white. It is
+  not a blur kernel. Anyone who starts by writing a blur will produce nothing.
+- The emissive halo is gated on `n == 1` -- one cell per pixel. **Zoom out and the glow
+  vanishes entirely**, which is a visible discontinuity in the shipped build today.
+  Screen-space bloom removes it for free, because it operates after the box filter.
+
+### The light field is right, and it has a dependency the first draft hid
+
+"Opacity as obstruction" was written as though the data exists. **It does not.** Confirmed
+against `GranularShaderTypes.h`: there is no opacity, absorption, alpha or translucency
+column anywhere in `GRMaterial`, and none of the existing columns is a stand-in --
+`density` is a RANK for buoyancy, and ladder, dispersion and travel are all about motion.
+Optical behaviour does not follow from any of them:
+
+    water   high density rank, and must PASS light
+    smoke   a gas, and must PARTLY BLOCK it
+    fire    an emitter, and must block NOTHING
+
+So the light field needs **a new authored per-material column plus its tuning pass**, and
+under PRINCIPLES 2 that has to be justified as data every material carries. It fits without
+growing the row -- `GRMaterial` currently carries `GR_U8 _pad[1]` -- so the cost is the
+authoring and the fitting, not the format. Say that in the ticket.
+
+### STRIKE velocity smear, or re-scope it. This one is measured.
+
+The field carries **the MEDIUM's velocity, not matter's**, and the medium is driven only by
+reactions (`Field.metal`'s source is a count of `GR_K_REACT` intent bytes). Cells with any
+medium velocity at all:
+
+    pile        0 / 65,536      0.0%     <- the falling sand stream
+    mixed          96           0.1%
+    lavawater     350           0.5%
+    garden      7,248          11.1%
+    oilfire    28,016          42.8%
+
+**A falling-sand game's signature motion is a grain stream, and this is the one effect that
+provably cannot touch it.** On `pile` the input is identically zero. Either strike it, or
+re-scope it to smear matter using the momentum bits, which do track what a cell actually
+did -- that is a different feature with a different name.
+
+### Heat shimmer: keep, but it is lower yield than it sounds
+
+Refraction needs something BEHIND the hot region to distort. On `oilfire` the hot region
+sits against void, so there is nothing to bend and the effect is invisible. It reads on
+`lavawater` and `mixed`. Cheap, real, situational.
+
+### The 100%: radiance cascades, and there is a better argument for them than the first draft made
+
+2D global illumination via radiance cascades remains the endpoint and subsumes the light
+field. The argument the first draft missed: **this world is 76-94% VOID.** That is exactly
+the regime where isotropic diffusion is weakest, because there is nothing to shadow against,
+and exactly where a cascade's fixed ray count makes emptiness free. The world's sparsity is
+an argument FOR the expensive technique rather than against it.
 
 ### Sequencing note
 
-**Item 4's light field and item 1's terrarium want each other.** A terrarium of live tiles
-lit by their own emissive elements is a far better demo than one of flat cells, and the
-picker is a contained, low-risk place to prove the lighting before it goes world-wide.
+**The light field and the terrarium still want each other**, and so does bloom: a picker of
+live tiles lit by their own emissive elements is a far better demo than one of flat cells,
+and the picker is a contained, low-risk place to prove lighting before it goes world-wide.
 
 ---
 
