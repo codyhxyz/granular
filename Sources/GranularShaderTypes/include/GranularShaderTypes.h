@@ -110,6 +110,66 @@
 #define GR_M_NONE 0
 #define GR_M_HOP  5
 
+/// bits 4..5 -- KICKS SPENT. How many consecutive AGAINST-GRAVITY moves the
+/// medium has already given this cell since the last time it came to rest.
+/// It is stored as a count UP rather than a budget down for the same reason
+/// regB is: ZERO MUST MEAN "FRESH", so a cell written by the scene generator,
+/// the brush or a reaction is correct with no cooperation and no stamping pass.
+///
+/// WHY A BUDGET EXISTS AT ALL, AND IT IS THE DIFFERENCE BETWEEN A BLAST AND
+/// ANTIGRAVITY. The medium's one added rung (Field.metal, and the read in
+/// ProposeCommit.metal) lets a mover go UP one cell when the pressure gradient
+/// under it is over GR_F_LIFT. Offered once to a mover that is already stuck,
+/// that is a one-cell shimmer and nothing more -- MEASURED: `burst` threw its
+/// bed's topmost grain exactly ONE row in 400 steps. Offered ahead of the fall
+/// so it can repeat, it throws properly -- and, WITH NOTHING TO STOP IT,
+/// IT ALSO NEVER STOPS. MEASURED, and this is why these two bits exist:
+/// `oilfire` at step 220 had its entire oil pool hanging in the upper half of
+/// a sealed chamber, suspended, with bare floor underneath, because a
+/// continuous fire keeps the gradient over the threshold forever and every
+/// droplet took the up-rung every step for hundreds of steps. That is not a
+/// medium shoving matter, it is gravity switched off, and the harness caught
+/// it: `oilfire oil consumed` fell from -7905 to -5153 because the fuel was
+/// never in contact with the flame long enough to burn.
+///
+/// SO: A KICK IS SPENT, AND ONLY LANDING BUYS ANOTHER. The count starts at
+/// zero, EVERY LIFT ADDS ONE, the rung is refused at GR_KICK_MAX, and the
+/// count is cleared ONLY when the cell STAYS PUT -- not when it moves, and
+/// specifically not when it falls. A grain
+/// therefore goes up at most GR_KICK_MAX cells, comes down ballistically
+/// however far it has to, and is only thrown again once it has landed. A cell
+/// hanging in open air has nothing under it, so it lands on the floor of
+/// whatever it is over, and a burst cannot hold anything up.
+///
+/// IT COSTS NO BYTES AND NO BIT-IDENTITY. These were free bits; the field is
+/// INCREMENTED only by a lift and CLEARED to zero by staying put, so in a scene
+/// where nothing is ever lifted -- which is every scene with no reaction in it,
+/// since their field is identically zero -- every cell holds 0 forever, every
+/// clear writes a zero over a zero, and every byte is exactly what the
+/// pre-medium engine wrote. Verified, bytehash included, on all six.
+#define GR_F_KICK_SHIFT 4
+#define GR_F_KICK_MASK  (7 << GR_F_KICK_SHIFT)
+/// fitted:P6-throw -- THE LARGEST CAP AT WHICH `oilfire` STILL BURNS ITS POOL.
+/// This is a real fit against two named targets pulling in opposite directions,
+/// and both of them are existing acceptance bands rather than taste:
+///
+///     GR_KICK_MAX   burst best rise / cells thrown   oilfire oil delta
+///     0 (no rung)         --                             -8046   (control)
+///     1 (as shipped)       1 /  40                        -7905
+///     3                    2 /  40                        -7512
+///     7                    6 / 144                        -7145   <-- taken
+///    15                   11 / 120                        -6296   FAILS
+///  no cap                 11 / 120                        -5153   FAILS
+///
+/// scenes-regress.sh's `oilfire oil consumed` band is [-8050..-6800] and it is
+/// the thing that fails first: past 7 the medium throws the fuel clear of its
+/// own flame often enough that the pool stops burning down. Below 7 the throw
+/// stops being visible -- at 3 the bed's furthest grain stands TWO rows proud
+/// of a surface it is eight cells above, which nobody would call an eruption.
+/// 7 is the last value that clears both, and it needs three bits (4..6); bit 7
+/// is still free.
+#define GR_KICK_MAX 7
+
 // ---------------------------------------------------------------------------
 //  MOVEMENT LADDER (PRINCIPLES §3)
 // ---------------------------------------------------------------------------
@@ -544,7 +604,15 @@ typedef struct {
 #define GR_MEDIUM_COUNT 2
 
 /// Debug counter slots the medium owns (buffer(4)).
-#define GR_DBG_LIFT  0   // against-gravity rungs PROPOSED this step
-#define GR_DBG_STEER 1   // dispersion side choices DECIDED by the medium
+///
+/// LIFT AND LIFT_WON ARE TWO DIFFERENT NUMBERS AND THE PAIR IS THE POINT. A
+/// rung PROPOSED by propose can still lose the winner scan at its destination,
+/// so LIFT alone is an UPPER BOUND on cells thrown and must never be quoted as
+/// displacement -- an independent verifier of PRD_PARITY item 6 called that out
+/// by name. LIFT_WON is tallied in COMMIT, at the one place a moved byte is
+/// written into its new home, so it counts moves that actually happened.
+#define GR_DBG_LIFT     0   // against-gravity rungs PROPOSED this step
+#define GR_DBG_STEER    1   // dispersion side choices DECIDED by the medium
+#define GR_DBG_LIFT_WON 2   // against-gravity moves that WON at commit
 
 #endif // GRANULAR_SHADER_TYPES_H

@@ -392,7 +392,9 @@ private final class Renderer: NSObject, MTKViewDelegate {
             String(format: "zoom %.2f px/cell", z),
             "brush r\(controls.brush.radius)",
         ]
-        if controls.viewMode != 0 { parts.append("view: pressure") }
+        if controls.viewMode != 0 {
+            parts.append("view: " + Controls.viewModeNames[controls.viewMode])
+        }
         if controls.paused { parts.append("PAUSED") }
         if opts.scheme != .proposeCommit {
             parts.append("scheme has no physics -- run with --scheme propose-commit")

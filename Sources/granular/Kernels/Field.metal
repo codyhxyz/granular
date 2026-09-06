@@ -156,7 +156,13 @@
 //
 //  +0.242 ms on the worst scene in the repository, against the PRD's ~+0.2 ms
 //  estimate, and 245 steps/s against PRD_PARITY item 6's requirement of 240 and
-//  PRD criterion 11's requirement of 60. THE COST IS FLAT IN CELLS AND NOT IN
+//  PRD criterion 11's requirement of 60. THAT 245 WAS OVERSTATED AND AN
+//  INDEPENDENT VERIFIER RE-MEASURED IT AT 241.6 steps/s BEST-OF-SIX on the same
+//  tree -- a 0.67% margin over the requirement, not 1.9%. Quote 241.6. The
+//  repair above then costs a further ~+0.06 ms in `propose` and ~+0.05 ms in
+//  `commit` (--per-pass, alternated against a build of the commit before it),
+//  and NOTHING in either field pass -- field_reduce and field_advance are
+//  untouched by it and read 0.184-0.204 and 0.033-0.035 ms in both builds. THE COST IS FLAT IN CELLS AND NOT IN
 //  ACTIVITY -- it is the same 0.18-0.24 ms on every scene, because the reduction
 //  sweeps the world whether or not anything is happening in it. That is why the
 //  PERCENTAGE is worst on the cheapest scenes and why `soup`, the scene the
@@ -168,6 +174,67 @@
 //  +0.245 ms for the four-uint4-plus-four-uint form that shipped. (--per-pass
 //  attributes ~0.18 ms to field_reduce in BOTH, which is per-encoder overhead
 //  swamping the pass; that is why the end-to-end number is the one recorded.)
+//
+//  ---------------------------------------------------------------------------
+//  THE REPAIR: WHAT AN INDEPENDENT VERIFIER FAILED, AND WHAT CHANGED
+//  ---------------------------------------------------------------------------
+//  The first version of this item SHIPPED WITH ITS OWN VISUAL TEST FAILING and
+//  said so. The item asks for two dumps either side of a reaction in which
+//  "matter several cells away has visibly moved outward", and names the WRONG
+//  picture as "only the cells at the reaction site changed". A verifier
+//  re-rendered the two mandated `lavawater` dumps and got the wrong picture
+//  verbatim: rows 10-16, the whole water body, character-for-character
+//  IDENTICAL between step 60 and step 90.
+//
+//  THE DIAGNOSIS IN THAT REPORT WAS RIGHT AND THE FIX WAS NOT "MORE FIELD".
+//  Three things were wrong and each one is now closed:
+//
+//  1. THE SCENE COULD NOT SHOW IT. `lavawater`'s chamber is packed solid and a
+//     cell whose neighbours are all its own material has no legal move under
+//     any ladder ordering. `burst` (Scene.swift) is the scene built for the
+//     test: a flat sand bed with a FREE SURFACE in open air, a burning column
+//     under the MIDDLE of it, and nothing that moves on its own.
+//
+//  2. THE RUNG COULD NOT REACH FURTHER THAN ONE CELL, at any field strength.
+//     It was offered only inside the dispersion branch -- i.e. only to a mover
+//     that was ALREADY STUCK. Such a mover hops one cell into the air and is
+//     then a mover WITH VOID BELOW IT, which is the free-fall branch, so it
+//     comes straight back. Measured on `burst`: best rise ONE ROW. The read is
+//     now hoisted AHEAD OF THE LADDER in ProposeCommit.metal, where the same
+//     one-cell rung can repeat while the gradient holds, and the L3 argument
+//     that licenses the move sits at the read.
+//
+//  3. AND HOISTED WITH NOTHING TO STOP IT, THAT IS NOT A THROW, IT IS
+//     ANTIGRAVITY. `oilfire` ended step 220 with its entire oil pool hanging in
+//     the top half of a sealed chamber over a bare floor, and its own
+//     acceptance band caught it (oil consumed -7905 -> -5153). Fixed by the
+//     KICK BUDGET, three flag bits: at most GR_KICK_MAX against-gravity moves
+//     before the cell has to come to REST, and only staying put clears the
+//     count. See GranularShaderTypes.h, which carries the sweep.
+//
+//  WHAT IS NOW MEASURED, AND ON MATTER RATHER THAN ON THE FIELD. PRESSURE's
+//  rings only ever proved the FIELD falls off with distance. THROW (Measure.swift)
+//  counts sand cells standing ABOVE the row the bed's surface started on, in
+//  rings by distance from the burst, and reports the greatest height in each:
+//
+//      burst, seed 7, step 45:  above=132 rise=6  h0_2=6 h3_5=6 h6_10=3 hfar=0
+//      burst, seed 7, GR_MEDIUM=0, 200 steps at --verify-every 1:  above=0
+//
+//  The zero is STRUCTURAL, not statistical: sand is a faller, a faller has no
+//  rung that decreases its y, nothing in that scene is denser than sand, a
+//  riser ascending into sand carries it DOWN, and sand is on no reaction row.
+//  So the medium's rung is the only thing in the engine that can put a grain
+//  above that line, and scenes-regress.sh CONTROL 5 asserts it.
+//
+//  AND THE COUNTS NOW SEPARATE PROPOSALS FROM WINS. `lifts` counts rungs
+//  PROPOSED; a proposal can lose its winner scan, so it is an upper bound and
+//  was being read as displacement. `lifts_won` is tallied in COMMIT at the one
+//  place a moved byte is written into its new home (GR_DBG_LIFT_WON).
+//
+//  THE VELOCITY HALF IS VISIBLE TOO. vx and vy were computed, clamped, stored,
+//  readable and drawn by nothing, which is the same PRINCIPLES 1 debt this item
+//  exists to pay. GR_VIEW=velocity (and `v` in the window, which now cycles
+//  three modes) draws direction as hue and speed as brightness.
 //
 //  ---------------------------------------------------------------------------
 //  THINGS A FUTURE EDIT MUST NOT BREAK

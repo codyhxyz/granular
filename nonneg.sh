@@ -71,7 +71,7 @@ NONREACTING="sand empty"
 # Scenes where no reactive pair ever co-exists, so EVERY material is invariant.
 # Measured: on these scenes every count is min == max at --verify-every 1.
 INERT_SCENES="default pile tank tankoil vessel layers"
-ALL_SCENES="default mixed soup pile tank tankoil vessel layers lavawater lavaash oilfire garden"
+ALL_SCENES="default mixed soup pile tank tankoil vessel layers lavawater lavaash oilfire garden burst"
 #
 # For each scene, one run at --verify-every 1; `strong_fold` folds every VERIFY
 # line into per-material min/max and checks total and stray on every line. The

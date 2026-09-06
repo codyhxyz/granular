@@ -475,6 +475,88 @@ unachievable as written, and each is recorded here rather than quietly satisfied
 **The pressure view mode shipped in the same commit**, as `GR_VIEW=pressure` for the PNG
 dump and `v` in the window, drawing the same picture from the same numbers on both paths.
 
+### THE REPAIR — AN INDEPENDENT VERIFIER FAILED CORRECTION 1, AND WAS RIGHT TO
+
+Correction 1 above says the item's visual test "does not occur on `lavawater`, and the
+reason is the scene". A verifier re-rendered the two mandated dumps and confirmed every
+detail of that account — and then failed the item anyway, on the grounds that *"the item's
+visual test is not satisfied, and that alone is the fail"*, with the fix named: build the
+scene the picture requires and show it. That was the correct call. **A correction that
+explains why a criterion cannot be met is not the same as meeting it.** What follows is
+what it took, and two of the three things that were wrong were in the kernel, not the scene.
+
+**1. THE SCENE. `burst`** (`Scene.swift`): a flat sand bed with a **free surface in open
+air**, a burning plant column under the **middle** of it, lit at the bottom so the front
+takes ~38 steps to climb. Only a free surface can be thrown at all — the rung is offered
+only into a cell `pc_can_enter` already admits, and equal density refuses a grain buried in
+its own kind. The bed spans wall to wall at one level, so the same material at the same
+height exists over the column and sixty cells away from it and the only difference is
+distance.
+
+**2. THE RUNG COULD NOT REACH FURTHER THAN ONE CELL, AT ANY FIELD STRENGTH.** This is the
+part the first pass missed. The bias was read inside the dispersion branch — i.e. offered
+only to a mover that was *already stuck*. Such a mover hops one cell into the air and is
+then a mover *with void below it*, which is the free-fall branch, so it comes straight
+back down. Measured on `burst` before the change: **best rise ONE ROW in 400 steps, with
+5031 lifts proposed.** The read is now hoisted **ahead of the ladder**, where the same
+one-cell rung can repeat while the gradient holds. The L3 conservation argument moved with
+it and got *stronger*: it used to rest on reachability ("a claimed cell takes the chain
+branch, not this one"); it now rests on the lift's own precondition — a cell is claimed
+only by a same-material cell directly above it, and `pc_can_enter` refuses equal density,
+so **a claimed cell can never satisfy the lift, in any branch**. That proof does not
+mention the ladder order, which is why the hoist is the same proof and not a weaker one.
+
+**3. AND HOISTED WITH NOTHING TO STOP IT, IT IS NOT A THROW, IT IS ANTIGRAVITY.**
+`oilfire` ended step 220 with its **entire oil pool hanging in the top half of a sealed
+chamber over a bare floor** — a continuous fire holds the gradient over the threshold
+forever, so every droplet took the up-rung every step. Its own acceptance band caught it:
+oil consumed fell from −7905 to −5153 against a band of [−8050..−6800]. Fixed with a
+**kick budget** in three previously-free flag bits: at most `GR_KICK_MAX` against-gravity
+moves before the cell must come to **rest**, and only staying put clears the count. A grain
+goes up, comes down ballistically, and is thrown again only once it has landed. The cap is
+**fitted against two opposing acceptance bands** and the sweep is at the constant.
+
+**4. THE PRE-EMPT IS FOR FALLERS ONLY, AND THAT IS A MEASUREMENT, NOT A PRINCIPLE.** With
+risers pre-empting too, pressure drives flame down into `garden`'s bed hard enough that its
+plant count ends at **88 against a band of [600..3000]**. Risers keep the conservative
+placement — they get the rung only when stuck. Every material the item's own sentence names
+is a faller.
+
+**WHAT IS NOW MEASURED, AND ON MATTER RATHER THAN ON THE FIELD.** The verifier's second
+must-fix was that `PRESSURE`'s rings prove the *field* falls off with distance and nothing
+proved the *coupling* does. `THROW` (`Measure.swift`) counts tracer cells standing **above
+the row the bed's surface started on**, in rings by distance from the burst, with the
+greatest height reached in each:
+
+| `burst`, seed 7 | above | rise | h0_2 | h3_5 | h6_10 | hfar |
+|---|---|---|---|---|---|---|
+| step 30, coupled | 0 | 0 | 0 | 0 | 0 | 0 |
+| step 45, coupled | 132 | 6 | **6** | **6** | **3** | **0** |
+| 200 steps, `GR_MEDIUM=0`, every step | **0** | **0** | 0 | 0 | 0 | 0 |
+
+**The zero is structural, not statistical**, and that is what makes this proof rather than
+evidence: sand is a faller, a faller has no rung that decreases its `y`, nothing in the
+scene is denser than sand, a riser ascending into sand carries it *down*, and sand is on no
+reaction row so none can be created. The medium's rung is the only thing in the engine that
+can put a grain above that line. `scenes-regress.sh` CONTROL 5 asserts it at
+`--verify-every 1` over the whole burn.
+
+**AND THE COUNTS NOW SEPARATE PROPOSALS FROM WINS.** `lifts` counts rungs *proposed*; a
+proposal can lose its winner scan, so it is an upper bound and was being read as
+displacement. `lifts_won` is tallied in **commit**, at the one place a moved byte is written
+into its new home. On `burst` at step 45 they read 160 and 148.
+
+**THE VELOCITY HALF IS VISIBLE.** `vx`/`vy` were computed, clamped, stored, readable and
+drawn by nothing — the same PRINCIPLES §1 debt this item exists to pay, at a third the
+scale. `GR_VIEW=velocity` (and `v` in the window, which now cycles three modes) draws
+direction as hue and speed as brightness; on `burst` at step 45 it renders a radial dome
+over the column, mint upward at its crown with amber to the right and indigo to the left.
+
+**THE PERF CLAIM WAS OVERSTATED AND IS CORRECTED.** The verifier re-measured the shipped
+tree at **241.6 steps/s best-of-six, a 0.67% margin over the 240 requirement, not 1.9%**.
+Quote 241.6. The repair costs a further ~+0.06 ms in `propose` and ~+0.05 ms in `commit`
+by `--per-pass`, and nothing in either field pass.
+
 ---
 
 ## Sequence

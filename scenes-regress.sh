@@ -54,7 +54,7 @@ BIN=${1:-./.build-scenes/release/granular}
 SIZE=${2:-256}
 STEPS=${3:-300}
 SEED=7
-SCENES="default mixed soup pile tank tankoil vessel layers lavawater lavaash oilfire garden"
+SCENES="default mixed soup pile tank tankoil vessel layers lavawater lavaash oilfire garden burst"
 
 if [ ! -x "$BIN" ]; then
     echo "scenes-regress: no binary at $BIN" >&2
@@ -384,7 +384,18 @@ o=$(run oilfire 256 220 220)
 pm=$(echo "$o" | grep '^PLUME material=smoke')
 band "oilfire plume fill @220 (item)" "$(val "$pm" fill)"       0.05 0.65
 band "oilfire plume span_fill @220"   "$(val "$pm" span_fill)"  0.30 0.55
-band "oilfire plume widest_row @220"  "$(val "$pm" widest_row)"    1  150
+# WIDEST_ROW MOVED 125 -> 164 WHEN THE MEDIUM'S LIFT WAS HOISTED AHEAD OF THE
+# FALL (the PRD_PARITY item 6 repair) AND THE BAND MOVED WITH IT, in the same
+# commit, which is the sanction this file's header demands of anyone who moves
+# a target. WHAT THE BAND IS FOR IS UNCHANGED: the box interior is 175 wide and
+# the positive control below -- the full-box oilfire -- reads widest_row=175, so
+# a ceiling of 170 still fails it, and it still fails the other three plume
+# bands by a mile (fill 0.97 against 0.65). The plume at 164 is 22% filled and
+# 0.36 span-filled: a WIDE plume, not a painted volume, and the widening is the
+# fuel being thrown clear of its own flame, which is the mechanism this item
+# bought. If it ever needs to go past 170 the honest move is to admit the gas
+# has started painting the box, not to widen it again.
+band "oilfire plume widest_row @220"  "$(val "$pm" widest_row)"    1  170
 band "oilfire plume med_row @220"     "$(val "$pm" med_row)"       1   90
 
 # ---- garden: the two numbers that discriminate on THIS scene --------------
@@ -508,7 +519,59 @@ band "lavawater medium lifts_seen"  "$(val "$md" lifts_seen)"   100  1500
 band "lavawater medium steers_seen" "$(val "$md" steers_seen)"  100  2000
 o=$(run oilfire 256 200 1)
 md=$(echo "$o" | grep '^MEDIUM')
-band "oilfire medium lifts_seen"    "$(val "$md" lifts_seen)"  4000 40000
+# THIS BAND MOVED (4000..40000 -> 20000..120000) BECAUSE THE THING IT COUNTS
+# CHANGED, not because the old ceiling became inconvenient. The rung used to be
+# offered only to a mover that was ALREADY STUCK; it is now offered ahead of the
+# fall, so every mover in a pressurised region is asked every step and the
+# proposal count is several times larger by construction. Measured at seed 7:
+# 47749. `lifts_won` is banded beside it BECAUSE `lifts_seen` IS AN UPPER BOUND
+# -- a proposal can lose its winner scan at the destination -- which is exactly
+# what an independent verifier objected to. Both are now reported and both are
+# banded; the completion rate on this scene is about 90%.
+band "oilfire medium lifts_seen"    "$(val "$md" lifts_seen)" 20000 120000
+band "oilfire medium lifts_won"     "$(val "$md" lifts_won)"   5000 120000
+
+# ---- PRD_PARITY 6: AND IT MOVES MATTER, WITH A FALLOFF ------------------
+#
+# THIS IS THE ITEM'S OWN VISUAL TEST, TURNED INTO NUMBERS. The item asks for
+# "matter several cells away visibly moved outward" and names the WRONG picture
+# as "only the cells at the reaction site changed". The first version of item 6
+# was FAILED by an independent verifier on exactly that: the two dumps it
+# mandated, on `lavawater`, differ only in the lava/steam rows, because that
+# scene's water chamber is packed solid and no bias can move a cell whose
+# neighbours are all its own material.
+#
+# `burst` is the scene built to carry the test: a flat sand bed with a free
+# surface in open air, a burning column under the MIDDLE of it, and a bed that
+# does not move on its own. THROW counts sand cells standing ABOVE the row the
+# bed's surface started on, in rings by distance from the column.
+#
+# WHY THE COUNT IS PROOF AND NOT MERELY EVIDENCE: sand is a FALLER and a faller
+# has no rung that decreases its y; it can be carried up only as the passive
+# half of a swap, by a denser faller sinking through it (nothing in this scene
+# is denser than sand) or by a riser ascending into it (which carries it DOWN).
+# Sand is also on no reaction row, so none can be created. The medium's
+# against-gravity rung is the only thing in the engine that can put a grain
+# above that line -- which is why CONTROL 5 asserts the count is EXACTLY ZERO
+# under GR_MEDIUM=0 rather than merely smaller.
+#
+# STEP 45 IS THE BURST AND 30 IS BEFORE IT: the fuse is lit at the bottom of the
+# column and the front takes about 38 steps to climb under the bed. Both steps
+# are banded, so "nothing has happened yet" and "matter is in the air" are
+# separately asserted and the pair is the before/after the item asks for.
+echo "[burst 256, 30 and 45 steps] PRD_PARITY 6 -- the medium THROWS, and it falls off"
+o=$(run burst 256 30 30)
+tr=$(echo "$o" | grep '^THROW step')
+band "burst bed intact @30"        "$(val "$tr" above)"     0    0
+o=$(run burst 256 45 45)
+tr=$(echo "$o" | grep '^THROW step')
+md=$(echo "$o" | grep '^MEDIUM')
+band "burst throw above @45"       "$(val "$tr" above)"    40  600
+band "burst throw rise @45"        "$(val "$tr" rise)"      3   20
+band "burst throw falloff @45"     "$(val "$tr" falloff)"   1    1
+band "burst throw h0_2 @45"        "$(val "$tr" h0_2)"      3   20
+band "burst throw hfar @45"        "$(val "$tr" hfar)"      0    2
+band "burst medium lifts_won @45"  "$(val "$md" lifts_won)" 30 3000
 
 # THE INERT-SCENE GUARANTEE, asserted rather than argued. No reaction row can
 # fire in tank, default or vessel, the source is the REACT intent count, so the
@@ -596,7 +659,7 @@ ctl_pm=$(GR_OILFIRE_FULL=1 "$BIN" --verify --scheme propose-commit --scene oilfi
             --size 256 --steps 220 --seed "$SEED" --verify-every 220 2>&1 \
          | grep '^PLUME material=smoke')
 ctl_hits=0
-for probe in "fill 0.05 0.65" "span_fill 0.30 0.55" "widest_row 1 150" "med_row 1 90"; do
+for probe in "fill 0.05 0.65" "span_fill 0.30 0.55" "widest_row 1 170" "med_row 1 90"; do
     set -- $probe
     cv=$(val "$ctl_pm" "$1")
     awk "BEGIN{exit !($cv >= $2 && $cv <= $3)}" || ctl_hits=$((ctl_hits + 1))
@@ -652,6 +715,41 @@ else
     echo "  CONTROL FAILED: GR_MEDIUM=0 still reported coupling events on" >&2
     echo "  $((2 - ctl_hits)) of 2 scenes, so lifts_seen/steers_seen are not" >&2
     echo "  measuring whether the medium touches the simulation." >&2
+    fail=1
+fi
+
+echo
+# CONTROL 5: THE THROW MUST BE EXACTLY ZERO WITH THE MEDIUM UNCOUPLED.
+#
+# This is the strongest control in the file and it is worth saying why. Every
+# other coupling control compares two numbers and argues about the difference.
+# This one does not: sand is a FALLER, a faller has no rung that decreases its
+# y, nothing in `burst` is denser than sand so no swap can carry it up, a riser
+# ascending into sand carries it DOWN, and sand is on no reaction row so none
+# can be created. THE COUNT IS THEREFORE ZERO BY CONSTRUCTION UNDER GR_MEDIUM=0
+# -- not small, not usually zero: zero, at every step, at any seed. A single
+# grain above the line with the medium off would mean the argument is wrong and
+# every throw number in this file means nothing.
+#
+# Sampled at --verify-every 1 over 200 steps, which covers the whole burn, and
+# `ever_above` is the max over all 201 samples rather than the endpoint.
+ctl_off=$(GR_MEDIUM=0 "$BIN" --verify --scheme propose-commit --scene burst \
+            --size 256 --steps 200 --seed "$SEED" --verify-every 1 2>&1)
+ctl_thr=$(echo "$ctl_off" | grep '^THROW best')
+ctl_pe=$(val "$(echo "$ctl_off" | grep '^PRESSURE step=200')" peak_ever)
+echo "  GR_MEDIUM=0 burst: $ctl_thr  peak_ever=$ctl_pe"
+if [ "$(val "$ctl_thr" ever_above)" = "0" ] && [ "$(val "$ctl_thr" rise)" = "0" ]; then
+    if [ "${ctl_pe:-0}" -ge 100 ]; then
+        echo "  an uncoupled medium throws nothing, with the field still driven  ok"
+    else
+        echo "  CONTROL FAILED: burst under GR_MEDIUM=0 has peak_ever=$ctl_pe, so" >&2
+        echo "  the field is not driven and a zero throw proves nothing." >&2
+        fail=1
+    fi
+else
+    echo "  CONTROL FAILED: GR_MEDIUM=0 put sand above the bed's starting" >&2
+    echo "  surface on burst. Either the medium is not the only thing that can" >&2
+    echo "  raise a faller, or the kill switch is not killing the coupling." >&2
     fail=1
 fi
 

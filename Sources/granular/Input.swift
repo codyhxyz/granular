@@ -40,12 +40,14 @@ final class Controls {
     var radiusScrollAccum: Double = 0
 
     /// WHICH VIEW MODE THE WINDOW DRAWS. 0 = material, 1 = the medium's
-    /// pressure field (`v` cycles). Mirrors GR_VIEW_* in Kernels/Render.metal
-    /// and `ViewMode` in Measure.swift -- one number, three renderers, because
-    /// GR_PNG= is the documented pre-flight check on the window's render path
-    /// and a mode that only one of them has makes that check a lie.
+    /// PRESSURE, 2 = the medium's VELOCITY (`v` cycles). Mirrors GR_VIEW_* in
+    /// Kernels/Render.metal and `ViewMode` in Measure.swift -- one number,
+    /// three renderers, because GR_PNG= is the documented pre-flight check on
+    /// the window's render path and a mode that only one of them has makes
+    /// that check a lie.
     var viewMode: Int = 0
-    static let viewModeCount = 2
+    static let viewModeCount = 3
+    static let viewModeNames = ["material", "pressure", "velocity"]
 
     /// Set whenever something the HUD displays changed.
     var hudDirty = true

@@ -274,6 +274,19 @@ inline uchar4 gr_with_mom(uchar4 c, uint m) {
     return c;
 }
 
+/// KICKS SPENT (flags bits 4..5, GranularShaderTypes.h). How many
+/// against-gravity moves the medium has already given this cell since it last
+/// came to rest. ZERO IS FRESH; at GR_KICK_MAX the rung is refused; commit's
+/// stay path clears it, and nothing else does.
+inline uint gr_kick(uchar4 c) {
+    return ((uint)c.w & (uint)GR_F_KICK_MASK) >> (uint)GR_F_KICK_SHIFT;
+}
+inline uchar4 gr_with_kick(uchar4 c, uint k) {
+    c.w = (uchar)(((uint)c.w & ~(uint)GR_F_KICK_MASK)
+                  | ((k << (uint)GR_F_KICK_SHIFT) & (uint)GR_F_KICK_MASK));
+    return c;
+}
+
 /// Did the last move carry this cell SIDEWAYS at all? Rung V and "did not move"
 /// are the same code and both answer no (see GR_M_NONE). When this is true,
 /// gr_flow() says which side -- the side is stored once, not twice.

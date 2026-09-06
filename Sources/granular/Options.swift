@@ -184,10 +184,13 @@ struct Options {
                          the pressure field exactly as usual, but do not let it
                          bias the ladder. Every SHOVE band must fail under it.
       GR_VIEW=NAME       Which VIEW MODE the PNG dump renders.
-                         material (default) | pressure
-                         pressure shows the coarse field itself: red for
+                         material (default) | pressure | velocity
+                         pressure shows the coarse field's scalar: red for
                          compression, blue for rarefaction, grey for rock.
-                         In the window, `v` cycles the same modes.
+                         velocity shows the other two numbers: direction is
+                         hue (amber right, indigo left, mint up, rose down)
+                         and speed is brightness.
+                         In the window, `v` cycles the same three modes.
 
     EXAMPLES
       granular                                       # window, 2048^2, physics on

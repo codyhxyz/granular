@@ -993,7 +993,136 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
                           && (pc_hash_wander(u, gid, gr_regA(self)) & 0xFFu)
                              < gr_wander(id);
 
-        if (okV && freeV && !wander) {
+        // ===================================================================
+        //  THE MEDIUM (PRD_PARITY item 6, Kernels/Field.metal)
+        // ===================================================================
+        //  ONE BYTE, READ HERE AND NOWHERE ELSE IN THE SIMULATION. It is the
+        //  local pressure gradient already quantised to A SIGN PER AXIS WITH A
+        //  DEADBAND, so what crosses this line cannot name a distance and
+        //  cannot name a legality -- only a preference. `u.medium` is the kill
+        //  switch (GR_MEDIUM=0): the field is still advanced and still
+        //  displayed under it and only this read stops, which is the positive
+        //  control for every claim made about coupling out.
+        //
+        //  It is read HERE, ahead of the ladder, and it used to be read in the
+        //  dispersion branch below. THAT MOVE IS THE DIFFERENCE BETWEEN A
+        //  SURFACE THAT JITTERS AND A BURST THAT THROWS, and it was made
+        //  because the old placement was MEASURED INSUFFICIENT rather than
+        //  because it looked tidier here:
+        //
+        //    In the dispersion branch the lift can only reach a mover that
+        //    CANNOT FALL -- i.e. one still resting on the body. It hops one
+        //    cell into the air, and on the very next step it is a mover WITH
+        //    VOID BELOW IT, which is the first branch, so it falls straight
+        //    back. The ceiling on the whole mechanism was therefore ONE CELL,
+        //    forever, at any field strength. Measured on `burst`, 400 steps,
+        //    5031 lifts proposed: the topmost ash cell reached row 231 against
+        //    a starting surface of row 232. One row. That is a shimmer, and it
+        //    is exactly the "only the cells at the reaction changed" picture
+        //    the item names as WRONG.
+        //
+        //  Offered ahead of the fall, the same one-cell rung REPEATS while the
+        //  gradient holds, so a grain climbs one cell per step for as long as
+        //  the burst can push it and then falls back when it cannot. That is a
+        //  throw with a range set by the FIELD's own falloff -- which is why
+        //  the displacement gradient this buys falls off with distance without
+        //  anything having to say so.
+        //
+        //  IT STILL ADDS NO DISPLACEMENT (one cell, like every other rung),
+        //  STILL NEVER OVERRIDES pc_can_enter, and still cannot touch the
+        //  density order, the lateral passability guard or the sealed vessel.
+        //  What it DOES suspend, and this is stated rather than hidden, is the
+        //  sum-h^2 monovariant: an against-gravity move raises it, so a scene
+        //  under a live source is not required to quiesce. It resumes the
+        //  moment the source stops, because the field decays geometrically to
+        //  exactly zero and an inert scene's field is identically zero.
+        //
+        //  ---- WHY THE HOIST IS SAFE FOR L3, WHICH IS THE ONLY THING IT COULD
+        //  ---- HAVE BROKEN, AND THE ARGUMENT CHANGED WHEN THE CODE MOVED.
+        //
+        //  L3: commit treats gr_intent(0, GR_K_FREE) -- and only that code --
+        //  as "this cell provably vacates", and pc_can_fall_chain hands that
+        //  code to the cell ABOVE by reading MATERIALS rather than intents. A
+        //  faller that skipped a rung it had been claimed on would be
+        //  claimed-as-vacating and would not go: matter destroyed, silently,
+        //  with no visual symptom. In the dispersion branch that was excluded
+        //  by REACHABILITY -- a claimed cell takes the chain branch, not that
+        //  one. Here it is excluded by the LIFT'S OWN PRECONDITION, which is
+        //  strictly stronger and does not depend on where this block sits:
+        //
+        //    A cell P claims the cell C below it vacates only via
+        //    pc_can_fall_chain(P), whose loop refuses at the FIRST cell whose
+        //    material is not P's own. So P claims C only if mat(C) == mat(P).
+        //    C's lift target is that same cell P, and the lift is offered only
+        //    if pc_can_enter(den(C), rises, mat(P)) -- which for equal
+        //    materials is equal density, and pc_can_enter demands STRICTLY
+        //    less dense (strictly more, rising). So a claimed cell can never
+        //    satisfy the lift, in this branch or any other. QED, and note the
+        //    proof never mentions the ladder order, which is why the hoist is
+        //    the same proof and not a weaker one.
+        //
+        //  Two corollaries worth writing down because a future edit will want
+        //  to know them. FIRST, the emitted direction cannot be mistaken for
+        //  the chain code: a faller's against-gravity rung is direction 5, and
+        //  the chain code is direction 0. A riser's IS direction 0 with
+        //  GR_K_FREE, and that is sound for the reason L3 gives -- it is
+        //  emitted only into VOID, slot 0 at the target is scanned first, so
+        //  the move cannot lose and the cell really does vacate -- and no
+        //  riser is ever claimed anyway, since pc_can_fall_chain is only
+        //  reached under !rises. SECOND, a lift that LOSES its winner scan is
+        //  harmless precisely because nobody may depend on this cell: that is
+        //  the same fact, used in the other direction.
+        // ===================================================================
+        const uint push = ((u.medium & (uint)GR_MEDIUM_ON) != 0u)
+                        ? (uint)fbias[gr_field_of_cell(u, gid)] : 0u;
+
+        // The against-gravity rung, offered only when |grad p| along the
+        // gravity axis is at or over GR_F_LIFT. The material ABOVE is loaded
+        // ONLY on the strong-push path: it is one extra byte of grid for the
+        // few cells the burst is actually shoving, instead of one for every
+        // mover in the world on every step.
+        //
+        //  AND IT IS BOUNDED BY THE KICK BUDGET (flags bits 4..5). A cell may
+        //  take this rung at most GR_KICK_MAX times before it has to come to
+        //  REST, and only staying put clears the count. Without that bound the
+        //  hoisted rung is not a throw, it is gravity switched off: measured,
+        //  `oilfire` ended step 220 with its whole oil pool hanging in the top
+        //  half of a sealed chamber over a bare floor, because a continuous
+        //  fire holds the gradient over the threshold indefinitely. See the
+        //  bit's own note in GranularShaderTypes.h.
+        bool thrown = false;
+        if ((push & (uint)GR_PUSH_YSTRONG) != 0u
+            && gr_kick(self) < (uint)GR_KICK_MAX
+            && (!rises || !(okV && freeV))
+            && (rises ? ((push & (uint)GR_PUSH_YD) != 0u)
+                      : ((push & (uint)GR_PUSH_YU) != 0u))) {
+            bool frA = false;
+            const uint mAbove = gr_mat(src[(uint)(ii - vs)]);
+            if (pc_can_enter(den, rises, mAbove, frA)) {
+                out = gr_intent(gr_rung_dir(0u, !rises),
+                                frA ? (uint)GR_K_FREE : (uint)GR_K_SWAP);
+                thrown = true;
+                // THE INSTRUMENT, and read its name literally: this counts
+                // rungs PROPOSED, not moves that won. A proposal can still
+                // lose its winner scan at the destination. The count of moves
+                // that WON is GR_DBG_LIFT_WON, tallied in commit; the count of
+                // cells actually displaced upward is the THROW instrument in
+                // Measure.swift, which reads the world instead of the kernel.
+                // --verify only (GR_MEDIUM_COUNT): an atomic whose contention
+                // scales with how busy the medium is has no business inside a
+                // --bench number. It is an ADDITION OF ONES, so the total is
+                // order-independent, and it feeds nothing back, so it cannot
+                // perturb the run it is measuring.
+                if ((u.medium & (uint)GR_MEDIUM_COUNT) != 0u) {
+                    atomic_fetch_add_explicit(&dbg[GR_DBG_LIFT], 1u,
+                                              memory_order_relaxed);
+                }
+            }
+        }
+
+        if (thrown) {
+            // The medium has already answered for this cell.
+        } else if (okV && freeV && !wander) {
             // Free fall is DETERMINISTIC (PRINCIPLES 6): only toppling is rolled.
             out = gr_intent(dirV, (uint)GR_K_FREE);
         } else if (hasV && !rises && pc_can_fall_chain(src, u, i, id)) {
@@ -1045,80 +1174,11 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
             const uint mA = gr_mat(src[(uint)(ii - vs)]);
             const bool loaded = !gr_is_void(mA);
 
-            // ===============================================================
-            //  THE MEDIUM (PRD_PARITY item 6, Kernels/Field.metal)
-            // ===============================================================
-            //  ONE BYTE, READ HERE AND NOWHERE ELSE IN THE SIMULATION. It is
-            //  the local pressure gradient already quantised to A SIGN PER AXIS
-            //  WITH A DEADBAND, so what crosses this line cannot name a
-            //  distance and cannot name a legality -- only a preference.
-            //
-            //  IT IS READ IN THE ELSE BRANCH ON PURPOSE, and that placement is
-            //  a CONSERVATION GUARD, not a cost saving, so do not hoist it.
-            //  Read L3 again: the commit pass treats gr_intent(0, GR_K_FREE) --
-            //  and only that code -- as "this cell provably vacates", and
-            //  pc_can_fall_chain hands that code to the cell above by reading
-            //  MATERIALS rather than intents. A faller that skipped a free
-            //  straight rung, or a chain it had already earned, would be
-            //  claimed-as-vacating by the cell above and would not go: matter
-            //  destroyed, silently, with no visual symptom. THE ELSE BRANCH IS
-            //  PROVABLY OUT OF THAT REACH. A cell P can claim its neighbour
-            //  below C vacates only via pc_can_fall_chain(P), which requires
-            //  mat(C) == mat(P) and requires the run below C to reach void
-            //  within chainDepth; that predicate is DOWNWARD-CLOSED, so C's own
-            //  evaluation of it succeeds too and C takes the chain branch --
-            //  which is not this one. So no cell that reaches here is depended
-            //  on by anybody, and the medium may reorder it freely.
-            //
-            //  u.medium is the kill switch (GR_MEDIUM=0). The field is still
-            //  advanced and still displayed under it; only this read stops. It
-            //  is the positive control for every claim about coupling out.
-            const uint push = ((u.medium & (uint)GR_MEDIUM_ON) != 0u)
-                            ? (uint)fbias[gr_field_of_cell(u, gid)] : 0u;
-
-            // THE ONE RUNG THE MEDIUM ADDS RATHER THAN REORDERS: the
-            // AGAINST-GRAVITY rung, offered only when |grad p| along the
-            // gravity axis is over GR_F_LIFT. This is what makes a burst THROW
-            // matter instead of merely steering it, and it is the difference
-            // between "the cells next to the reaction changed" and "a
-            // displacement gradient falling off with distance".
-            //
-            // IT STILL NEVER ADDS DISPLACEMENT AND NEVER OVERRIDES
-            // pc_can_enter: it is one cell, and it is the same pc_can_enter
-            // every other rung goes through, so the density order, the lateral
-            // passability guard and the sealed vessel are untouched. What it
-            // DOES suspend, honestly, is the sum-h^2 monovariant -- an
-            // against-gravity move RAISES it, so a scene under a live source
-            // is not required to quiesce. It resumes the moment the source
-            // stops, because the field decays geometrically to exactly zero.
-            //
-            // gr_rung_dir(0, !rises) is "the straight rung of the OPPOSITE
-            // gravity", i.e. direction 5 for a faller and direction 0 for a
-            // riser. The riser case emits gr_intent(0, GR_K_FREE), which IS
-            // L3's provably-vacating code -- and that is sound by L3's own
-            // argument rather than by exemption: the code is emitted only when
-            // the target is VOID, so slot 0 at the target is valid, slot 0 is
-            // scanned first, and the cell really does vacate.
-            const bool liftAxis = rises ? ((push & (uint)GR_PUSH_YD) != 0u)
-                                        : ((push & (uint)GR_PUSH_YU) != 0u);
-            if (liftAxis && (push & (uint)GR_PUSH_YSTRONG) != 0u) {
-                bool frA = false;
-                if (pc_can_enter(den, rises, mA, frA)) {
-                    out = gr_intent(gr_rung_dir(0u, !rises),
-                                    frA ? (uint)GR_K_FREE : (uint)GR_K_SWAP);
-                    // THE INSTRUMENT. --verify only (GR_MEDIUM_COUNT); an
-                    // atomic whose contention scales with how busy the medium
-                    // is has no business inside a --bench number. It is an
-                    // ADDITION OF ONES, so the total is order-independent and
-                    // the count is as deterministic as everything else here --
-                    // and it feeds nothing back, so it cannot perturb the run
-                    // it is measuring.
-                    if ((u.medium & (uint)GR_MEDIUM_COUNT) != 0u) {
-                        atomic_fetch_add_explicit(&dbg[GR_DBG_LIFT], 1u,
-                                                  memory_order_relaxed);
-                    }
-                }
-            }
+            // THE MEDIUM'S bias byte for this cell was read ABOVE, ahead of
+            // the ladder, and `push` is still in scope here. The steering use
+            // of it is in the dispersion scan below; the against-gravity rung
+            // it can add has already been decided, and if it fired this branch
+            // was never reached.
 
             // THE SLIDING LAYER (L12). A cell in the middle of a body of its own
             // material is pressure-locked: down is its own kind, both diagonals
@@ -1658,6 +1718,19 @@ inline bool pc_winner(device const uchar4 *src,
 /// momentum term. A straight move along gravity stores GR_M_NONE, so a falling
 /// stream arrives at the floor with no sideways bias and fans by distance,
 /// while a front that hopped arrives still going the way it was going.
+/// Is this code the mover's AGAINST-GRAVITY straight rung -- i.e. a lift?
+///
+/// EXACT, NOT HEURISTIC, and it needs no extra flag: a faller's own rungs are
+/// directions 0..4 plus the hops, so direction 5 is unreachable for it except
+/// through the medium; a riser's are the mirror, and direction 0 is unreachable
+/// for IT except through the medium. Reads only the byte and the code, so
+/// propose and commit answer it identically, which L1 requires.
+inline bool pc_is_lift(uchar4 b, uint code) {
+    if (code == (uint)GR_I_NONE || gr_is_hop(code)) return false;
+    if (gr_intent_kind(code) == (uint)GR_K_REACT) return false;
+    return gr_intent_dir(code) == gr_rung_dir(0u, !gr_rises(gr_mat(b)));
+}
+
 inline uchar4 pc_retag_motion(uchar4 b, uint code) {
     if (gr_is_hop(code)) {
         return gr_with_mom(gr_with_flow(b, gr_hop_right(code)), (uint)GR_M_HOP);
@@ -1668,6 +1741,24 @@ inline uchar4 pc_retag_motion(uchar4 b, uint code) {
     // momentum and its old momentum is spent. Same treatment as a lost move.
     if (gr_intent_kind(code) == (uint)GR_K_REACT) {
         return gr_with_mom(b, (uint)GR_M_NONE);
+    }
+    // THE KICK IS SPENT HERE, at the one place a moved byte is written into its
+    // new home. A mover's AGAINST-GRAVITY straight rung is the only way it can
+    // ever propose the direction opposite its own gravity -- a faller's rungs
+    // are 0/1/2/3/4 and the hops, and 5 is reachable for it only through the
+    // medium's lift; a riser's are the mirror of that, and direction 0 is
+    // reachable for IT only through the lift. So this test identifies a lift
+    // exactly, with no new flag and nothing for propose to hand over. The
+    // count SATURATES rather than wrapping: 3 + 1 must not read as 0, or the
+    // bound it exists to enforce would come off every fourth step.
+    // `dir` and `dl` are already in hand here and the hop and REACT cases are
+    // already returned above, so this is pc_is_lift() with the two redundant
+    // tests dropped -- it is on the path of EVERY moved byte in the world and
+    // the cheapest correct form is the one that belongs here. Straight against
+    // gravity: no horizontal component, and the vertical one pointing the way
+    // this material does not fall.
+    if (dl.x == 0 && dl.y != 0 && ((dl.y > 0) == gr_rises(gr_mat(b)))) {
+        b = gr_with_kick(b, min(gr_kick(b) + 1u, (uint)GR_KICK_MAX));
     }
     b = gr_with_mom(b, gr_mom_of_dir(dir));
     if (dl.x > 0) return gr_with_flow(b, true);
@@ -1710,6 +1801,18 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
     if (pc_winner(src, intent, u, gid, ci, w)) {
         // TRANSPORTED (+ its budget). The arriving occupant ages here and
         // nowhere else -- its old cell writes void or a swap partner below.
+        //
+        // AND THIS IS WHERE A LIFT IS COUNTED AS A WIN. Every winning move --
+        // free or swap -- is written into its destination exactly here and
+        // exactly once, so a tally taken here is a count of MOVES THAT
+        // HAPPENED, not of rungs proposed. --verify only, same reason as
+        // GR_DBG_LIFT, and it is an addition of ones so the total is
+        // order-independent.
+        if ((u.medium & (uint)GR_MEDIUM_COUNT) != 0u
+            && pc_is_lift(src[w], (uint)intent[w])) {
+            atomic_fetch_add_explicit(&dbg[GR_DBG_LIFT_WON], 1u,
+                                      memory_order_relaxed);
+        }
         dst[ci] = pc_age(pc_retag_motion(src[w], (uint)intent[w]), u, gid);
         return;
     }
@@ -1820,5 +1923,13 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
                    gr_with_flow(self, ((pc_hash_tie(u, gid) >> 2) & 1u) != 0u),
                    (uint)GR_M_NONE);
     }
+    // LANDING IS WHAT BUYS THE NEXT KICK, and this is the only place it is
+    // bought. It is written UNCONDITIONALLY on purpose: the field counts UP
+    // from zero, so on every cell that has never been lifted -- which is every
+    // cell in every scene with no reaction in it -- this stores a zero over a
+    // zero and the byte is unchanged. That is what keeps the inert scenes
+    // bit-identical to the pre-medium engine, bytehash included, and it is why
+    // the field could not have been a budget counting down.
+    self = gr_with_kick(self, 0u);
     dst[ci] = pc_age(self, u, gid);   // TRANSPORTED in place: still ages.
 }

@@ -78,6 +78,14 @@ import GranularShaderTypes
 ///              ignition source at the far end. Measures growth and burning
 ///              (PRD criterion 9).
 ///
+///   burst      A flat sand bed with a free surface in open air over a burning
+///              plant column, lit at the bottom so the front climbs. THE SCENE
+///              PRD_PARITY ITEM 6'S OWN VISUAL TEST NEEDS: the medium throws
+///              the bed's surface into the air, the throw falls off with
+///              distance from the column, and sand cannot rise without it --
+///              so the count of grains above the starting surface is exactly
+///              zero under GR_MEDIUM=0. Measures THROW.
+///
 /// Scenes carry GEOMETRY (`SceneKind.geometry`) and a list of WHICH
 /// MEASUREMENTS APPLY (`SceneKind.measurements`), so `--verify` can report the
 /// right numbers without anyone hand-specifying a region on the command line.
@@ -94,6 +102,7 @@ enum SceneKind: String, CaseIterable {
     case lavaash
     case oilfire
     case garden
+    case burst
 
     init?(argument: String) {
         switch argument.lowercased() {
@@ -109,6 +118,7 @@ enum SceneKind: String, CaseIterable {
         case "lavaash", "lava-ash", "melt": self = .lavaash
         case "oilfire", "oil-fire", "burn": self = .oilfire
         case "garden", "plant":         self = .garden
+        case "burst", "blast", "throw": self = .burst
         default: return nil
         }
     }
@@ -154,6 +164,13 @@ struct SceneGeometry {
     /// Materials whose vertical order is asserted, densest LAST.
     /// `layers` expects oil above water above sand.
     var orderTopToBottom: [Int] = []
+    /// THE THROW TRACER: a FALLING material whose free surface starts at
+    /// `throwSurfaceY`, with the reaction that shoves it centred on
+    /// `throwCenterX`. A faller has no rung that decreases its y, so any cell
+    /// of this material above `throwSurfaceY` was put there by the medium.
+    var throwMaterial: Int = Int(GR_SAND)
+    var throwSurfaceY: Int = 0
+    var throwCenterX: Int = 0
 
     static func flat(_ size: Int) -> SceneGeometry { SceneGeometry(floorY: size) }
 }
@@ -167,6 +184,10 @@ struct SceneMeasurements: OptionSet {
     /// Per-material count trajectory (first -> last, min, max). For the
     /// reaction scenes, where the counts moving IS the result.
     static let reaction = SceneMeasurements(rawValue: 1 << 4)
+    /// THE DISPLACEMENT GRADIENT (PRD_PARITY item 6). Only `burst` carries the
+    /// geometry it needs -- a faller with a free surface, a localised source,
+    /// and a control that cannot move.
+    static let throwing = SceneMeasurements(rawValue: 1 << 5)
 }
 
 extension SceneKind {
@@ -212,6 +233,17 @@ extension SceneKind {
             let b = SceneKind.boxInterior(n)
             g.basin = (b.x0, b.x1)
             return g
+        case .burst:
+            var g = SceneGeometry(floorY: n - floorH)
+            let b = SceneKind.boxInterior(n)
+            g.basin = (b.x0, b.x1)
+            // THROW reads these three and nothing else: which material is the
+            // tracer, where its surface started, and where the burst is.
+            let bed = SceneKind.burstColumn(n)
+            g.throwMaterial = Int(GR_SAND)
+            g.throwSurfaceY = bed.bedTop
+            g.throwCenterX = (bed.fx0 + bed.fx1) / 2
+            return g
         }
     }
 
@@ -224,6 +256,7 @@ extension SceneKind {
         case .vessel:           return [.leak]
         case .layers:           return [.order]
         case .lavawater, .lavaash, .oilfire, .garden: return [.reaction]
+        case .burst:            return [.reaction, .throwing]
         }
     }
 
@@ -234,6 +267,40 @@ extension SceneKind {
         let x0 = n * 15 / 100
         let x1 = n * 85 / 100
         return (x0 + wall, x1 - wall)
+    }
+
+    /// `burst`'s chamber and bed, as a pure function of `size` so the painter,
+    /// `geometry()` and the THROW instrument cannot disagree about where the
+    /// starting surface is or where the burst is.
+    ///
+    /// EVERY ROW AND COLUMN IS ROUNDED TO A MULTIPLE OF FOUR, and that is not
+    /// tidiness: the medium's field cells are 4x4 blocks aligned to the
+    /// interior origin, so an interface on a multiple of four lands in ONE row
+    /// of field cells instead of being smeared across two, and a chamber wall
+    /// on one fills whole field cells with stone instead of half-filling two.
+    /// `burst`'s fuel column and bed, as a pure function of `size` so the
+    /// painter, `geometry()` and the THROW instrument cannot disagree about
+    /// where the tracer's surface started or where the burst is.
+    ///
+    /// EVERY ROW AND COLUMN IS ROUNDED TO A MULTIPLE OF FOUR, and that is not
+    /// tidiness: the medium's field cells are 4x4 blocks aligned to the
+    /// interior origin, so an interface on a multiple of four lands in ONE row
+    /// of field cells instead of being smeared across two.
+    static func burstColumn(_ n: Int) -> (ix0: Int, ix1: Int, bedTop: Int,
+                                          fuelTop: Int, fx0: Int, fx1: Int,
+                                          ig: Int) {
+        let r = 4
+        func down(_ v: Int) -> Int { (v / r) * r }
+        let b = boxInterior(n)
+        let floorY = down(n - floorHeight(n))
+        let fuelH = max(4 * r, down(n * 5 / 32))      // 40 at 256
+        let bedH  = max(2 * r, down(n / 32))          //  8 at 256
+        let fuelW = max(4 * r, down(n * 3 / 16))      // 48 at 256
+        let fuelTop = floorY - fuelH
+        let iw = b.x1 - b.x0
+        let fx0 = down(b.x0 + (iw - fuelW) / 2)
+        return (b.x0, b.x1, fuelTop - bedH, fuelTop, fx0, fx0 + fuelW,
+                max(2, down(n / 64)))
     }
 
     /// The pile scene's hopper shelf: first row and thickness.
@@ -424,6 +491,7 @@ enum Scene {
             case .lavaash:   lavaash(c)
             case .oilfire:   oilfire(c)
             case .garden:    garden(c)
+            case .burst:     burst(c)
             case .standard, .mixed: break
             }
         }
@@ -932,5 +1000,124 @@ enum Scene {
         // float away without ever igniting anything.
         let ig = max(2, n / 64)
         c.rect(pX1 - 2 * ig, bedTop + ig, pX1 - ig, bedTop + 2 * ig, GR_FIRE)
+    }
+
+    // -----------------------------------------------------------------------
+    //  burst -- THE SCENE THE MEDIUM'S OWN ACCEPTANCE TEST NEEDS.
+    //
+    //  WHY IT EXISTS. PRD_PARITY item 6 states its visual test as two dumps
+    //  either side of a reaction in which "matter several cells away has
+    //  visibly moved outward", and names the WRONG picture as "only the cells
+    //  directly adjacent to the reaction site changed". The item named
+    //  `lavawater` as the scene to run it on, and `lavawater` CANNOT SHOW IT:
+    //  its water chamber is packed solid to the brim, and a cell whose
+    //  neighbours are all its own material has no legal move under any ladder
+    //  ordering. The medium reorders rungs and adds one; it cannot manufacture
+    //  a destination inside a solid block. An independent verifier re-rendered
+    //  those two dumps and failed the item on exactly that. This scene is the
+    //  repair: a geometry in which the shove is LEGIBLE, and -- the harder
+    //  half -- in which the dump PROVES the shove is the medium's.
+    //
+    //  THE SHAPE. A stone chamber standing on the floor, deep and narrow, open
+    //  at the top. Water in the bottom of it, lava filling the rest. A SAND
+    //  BED lies over the whole floor and over the chamber's mouth, with a FLAT
+    //  FREE SURFACE wall to wall and open air above it. The quench in the
+    //  chamber is the burst; the mouth is its nozzle; the bed is what gets
+    //  thrown.
+    //
+    //  FOUR THINGS IT IS BUILT TO MAKE TRUE, and each cost a rejected design.
+    //
+    //  1. A FREE POWDER SURFACE IN OPEN AIR. The against-gravity rung is
+    //     offered only into a cell `pc_can_enter` already admits, and a grain
+    //     buried in its own kind is refused by equal density. ONLY A FREE
+    //     SURFACE CAN BE THROWN AT ALL, so the bed has nothing above it.
+    //
+    //  2. A LOCALISED SOURCE, so there is a NEAR and a FAR. The chamber is
+    //     under the MIDDLE, about a third of the bed's width. The bed spans
+    //     wall to wall at one level, so the same material at the same height
+    //     exists over the mouth and sixty cells away from it, and the only
+    //     difference between them is distance.
+    //
+    //  3. A STARTING STATE THAT DOES NOT MOVE ON ITS OWN. The bed is flat and
+    //     full-width, so no grain has a rung: nothing below it, nothing
+    //     diagonally below it, and nowhere worth going sideways. Over the
+    //     mouth it rests on LAVA, which outranks sand, so it cannot sink in
+    //     either. Whatever the dump shows moving was moved.
+    //
+    //  4. AND THE ONE THAT DECIDES THE ARGUMENT: SAND CANNOT RISE ON ITS OWN.
+    //     Sand is a FALLER, and a faller's ladder -- straight down, the two
+    //     down-diagonals, the laterals and the lateral hops -- HAS NO RUNG
+    //     THAT DECREASES ITS y. It can be carried up only as the passive half
+    //     of a swap, and only two things can swap it upward: a DENSER FALLER
+    //     sinking through it, or a RISER ascending into it. A riser ascending
+    //     into sand carries the sand DOWN, not up, so gases are harmless here
+    //     -- the steam this scene makes cannot lift a grain. That leaves
+    //     denser fallers, and the only material in the table denser than sand
+    //     is LAVA, which is why the lava is sealed in a chamber UNDER the bed
+    //     and never above it. Sand is also THE ONLY MATERIAL ON NO REACTION
+    //     ROW, so no sand can be created either.
+    //
+    //     Therefore: A SINGLE SAND CELL ABOVE THE BED'S STARTING SURFACE IS
+    //     NOT EVIDENCE OF THE MEDIUM, IT IS PROOF OF IT. The count is
+    //     identically zero under GR_MEDIUM=0 for structural reasons, not
+    //     statistical ones, and that is what THROW in Measure.swift reports --
+    //     per distance ring, which is the displacement gradient the item asks
+    //     for, measured on MATTER rather than on the field.
+    //
+    //  DESIGNS THAT WERE TRIED AND REJECTED, so the next author does not spend
+    //  the afternoon again:
+    //    * A LAVA BLOB DROPPED INTO A BED (the `lavaash` shape) is
+    //      disqualified by 4: measured, `lavaash` raises its topmost ash cell
+    //      from row 148 to row 106 by step 200 WITH THE MEDIUM SWITCHED OFF,
+    //      because every sinking swap lifts a grain.
+    //    * A MELT-ONLY SOURCE (lava slab under an ash bed, no water, no gas)
+    //      gives a perfectly frozen control and A SOURCE TOO WEAK TO SEE: the
+    //      melt row fires at 4/255 per contact, so a 48-cell interface is
+    //      under one reaction per step, the peak wanders, and the bed's top
+    //      cell moved three rows in 200 steps.
+    //    * A MATTER-TIGHT, PRESSURE-TRANSPARENT MEMBRANE over the chamber
+    //      DOES NOT EXIST at GR_F_SOLID = 4. Matter-tightness forces the wall
+    //      to be 8-connected, which is one cell per column, which is four
+    //      cells in a 4x4 block, which is exactly the obstruction threshold.
+    //      Any wall that stops sand also stops the field.
+    //
+    //  NOT A PRETTY SCENE AND NOT MEANT TO BE. It is an instrument, like
+    //  `tankoil` and `lavaash`.
+    // -----------------------------------------------------------------------
+
+    private static func burst(_ c: Canvas) {
+        let n = c.n
+        c.clearInterior()
+
+        let floorH = SceneKind.floorHeight(n)
+        let floorY = n - floorH
+        c.rect(0, floorY, n, n, GR_STONE)
+
+        let wall = SceneKind.wallThickness(n)
+        let bx0 = n * 15 / 100, bx1 = n * 85 / 100
+        let boxTop = n * 8 / 100
+        // Lidded, like every other chamber scene: a thrown grain has to come
+        // back down inside the measured region.
+        c.rect(bx0, boxTop, bx0 + wall, floorY, GR_STONE)
+        c.rect(bx1 - wall, boxTop, bx1, floorY, GR_STONE)
+        c.rect(bx0, boxTop, bx1, boxTop + wall, GR_STONE)
+
+        let g = SceneKind.burstColumn(n)
+
+        // The bed first, wall to wall, floor to its flat top.
+        c.rect(g.ix0, g.bedTop, g.ix1, floorY, GR_SAND)
+
+        // The fuel column, punched through the middle of it down to the floor.
+        c.rect(g.fx0, g.fuelTop, g.fx1, floorY, GR_PLANT)
+
+        // The fuse: one ignition block at the BOTTOM of the column. Buried in
+        // plant on every side, which is the condition the (FIRE, FLAMMABLE)
+        // row keys on -- a reaction is a failed move, so a flame with anywhere
+        // to go never probes its neighbours. Lighting the bottom is also what
+        // sets the TIMING: the front has to climb the column before it is
+        // under the bed, which is why nothing is thrown before step 38.
+        let mid = (g.fx0 + g.fx1) / 2
+        c.rect(mid - g.ig / 2, floorY - g.ig - 2,
+               mid + g.ig / 2, floorY - 2, GR_FIRE)
     }
 }

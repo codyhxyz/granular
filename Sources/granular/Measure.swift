@@ -129,18 +129,81 @@ struct PressureResult {
 /// themselves: exact, deterministic (an addition of ones), and EXACTLY ZERO
 /// under GR_MEDIUM=0, which is what a positive control has to be.
 ///
-/// It says nothing about WHERE the coupling happened. The spatial claim is
-/// PRESSURE's three rings plus the pressure view mode's PNG.
+/// `lifts` COUNTS RUNGS PROPOSED AND `lifts_won` COUNTS MOVES THAT HAPPENED,
+/// and the two are kept side by side because the difference is the whole of an
+/// independent verifier's objection to the first version of this instrument: a
+/// proposal can lose its winner scan at the destination, so `lifts` is an UPPER
+/// BOUND on displacement and must never be quoted as one. `lifts_won` is
+/// tallied by COMMIT (GR_DBG_LIFT_WON), at the one place a moved byte is
+/// written into its new home.
+///
+/// Neither says WHERE. The spatial claim is PRESSURE's three rings for the
+/// FIELD and THROW's three rings for the MATTER.
 struct MediumResult {
     let step: UInt64
     let lifts: Int
     let steers: Int
+    let won: Int
     let liftsSeen: Int
     let steersSeen: Int
+    let wonSeen: Int
 
     func line() -> String {
-        "MEDIUM step=\(step) lifts=\(lifts) steers=\(steers) "
-        + "lifts_seen=\(liftsSeen) steers_seen=\(steersSeen)"
+        "MEDIUM step=\(step) lifts=\(lifts) steers=\(steers) won=\(won) "
+        + "lifts_seen=\(liftsSeen) steers_seen=\(steersSeen) "
+        + "lifts_won=\(wonSeen)"
+    }
+}
+
+/// THE DISPLACEMENT GRADIENT -- the medium's effect on MATTER, measured on the
+/// world instead of on the field, and the instrument PRD_PARITY item 6's visual
+/// test actually needs.
+///
+/// WHAT IT COUNTS. Cells of ONE tracer material standing ABOVE the row that
+/// material's free surface started on, binned by horizontal distance from the
+/// burst, with the greatest height reached in each bin. `n*` is how many cells,
+/// `h*` is how far the furthest one got.
+///
+/// WHY A COUNT OF CELLS ABOVE A LINE IS PROOF AND NOT MERELY EVIDENCE. The
+/// tracer is a FALLER, and a faller's ladder -- straight down, the two
+/// down-diagonals, the laterals, the lateral hops -- HAS NO RUNG THAT DECREASES
+/// ITS y. The only two ways it can end up higher are as the passive half of a
+/// swap: a DENSER faller sinking through it, or a RISER ascending into it, and a
+/// riser ascending into a faller carries the faller DOWN. So in a scene with
+/// nothing denser than the tracer above it -- which is what `burst` is built to
+/// be -- the ONLY thing in the engine that can raise a tracer cell is the
+/// medium's against-gravity rung. The number is therefore identically zero with
+/// GR_MEDIUM=0, for structural reasons rather than statistical ones, and
+/// scenes-regress.sh asserts exactly that as the positive control.
+///
+/// AND WHY IT IS THE RIGHT ANSWER TO "COUNT WINS, NOT PROPOSALS". MEDIUM's
+/// `lifts` counts rungs PROPOSED by the propose pass; a proposal can lose its
+/// winner scan. This counts CELLS THAT ARE ACTUALLY SOMEWHERE THEY COULD NOT
+/// HAVE REACHED, read off the committed world, so nothing about it is an upper
+/// bound.
+///
+/// `falloff` is the item's own sentence turned into a bit: the nearest ring
+/// threw matter furthest, and every ring further out threw it no further.
+struct ThrowResult {
+    let step: UInt64
+    let material: Int
+    let surfaceY: Int
+    let above: Int          // tracer cells above the starting surface
+    let top: Int            // topmost such row, or surfaceY if none
+    let rise: Int           // surfaceY - top
+    let n: [Int]            // per ring: how many
+    let h: [Int]            // per ring: how high
+    let falloff: Bool
+
+    static let ringNames = ["0_2", "3_5", "6_10", "far"]
+
+    func line() -> String {
+        var s = "THROW step=\(step) mat=\(Cell.name(material)) "
+              + "y0=\(surfaceY) above=\(above) top=\(top) rise=\(rise)"
+        for (i, name) in ThrowResult.ringNames.enumerated() {
+            s += " n\(name)=\(n[i]) h\(name)=\(h[i])"
+        }
+        return s + " falloff=\(falloff ? 1 : 0)"
     }
 }
 
@@ -652,6 +715,45 @@ enum Measure {
                               peakY: py * f.ratio + f.ratio / 2,
                               driven: driven, r0_2: a, r3_5: b, r6_10: c,
                               falloff: peak > 0 && a > b && b > c)
+    }
+
+    /// THE THROW. One pass over the rows ABOVE the tracer's starting surface --
+    /// which is the only region that can contain an answer, so an inert scene
+    /// pays for a scan of the empty air and nothing else.
+    ///
+    /// RINGS ARE IN FIELD CELLS (four world cells each) and horizontal, because
+    /// the burst is a slab under the bed and "distance from it" along the bed is
+    /// distance in x. The bands match PRESSURE's 0-2 / 3-5 / 6-10 exactly, so
+    /// the field's falloff and the matter's falloff are read on one scale.
+    static func throwing(_ v: GridView, material: Int, surfaceY: Int,
+                         centerX: Int, step: UInt64) -> ThrowResult {
+        let bounds = [2, 5, 10]                 // field cells, inclusive upper
+        var n = [0, 0, 0, 0]
+        var h = [0, 0, 0, 0]
+        var above = 0
+        var top = surfaceY
+        guard surfaceY > 0 else {
+            return ThrowResult(step: step, material: material, surfaceY: surfaceY,
+                               above: 0, top: surfaceY, rise: 0, n: n, h: h,
+                               falloff: false)
+        }
+        for y in 0..<min(surfaceY, v.n) {
+            for x in 0..<v.n where v.mat(x, y) == material {
+                above += 1
+                if y < top { top = y }
+                let d = abs(x - centerX) / 4
+                var k = 3
+                for (i, b) in bounds.enumerated() where d <= b { k = i; break }
+                n[k] += 1
+                h[k] = max(h[k], surfaceY - y)
+            }
+        }
+        // Monotone non-increasing, and the near ring has to have thrown
+        // something -- "no throw anywhere" is not a falloff.
+        let fall = h[0] > 0 && h[0] >= h[1] && h[1] >= h[2] && h[2] >= h[3]
+        return ThrowResult(step: step, material: material, surfaceY: surfaceY,
+                           above: above, top: top, rise: surfaceY - top,
+                           n: n, h: h, falloff: fall)
     }
 
     // -- surface ------------------------------------------------------------
@@ -1195,7 +1297,13 @@ enum Measure {
 
     /// THE PRESSURE VIEW MODE, host side.
     ///
-    /// MUST TRACK `gr_pressure_colour()` IN Kernels/Render.metal, for exactly
+    /// Draws EITHER half of the medium: `velocity: false` is the pressure view
+    /// and `velocity: true` is the direction-as-hue, speed-as-brightness view.
+    /// Both live in one function because they share the region walk, the
+    /// sampling rule, the sqrt ramp, the 512 normaliser and the dimmed-rock
+    /// treatment; only the colour differs.
+    ///
+    /// MUST TRACK `gr_pressure_colour()` AND `gr_velocity_colour()` IN Kernels/Render.metal, for exactly
     /// the reason `raster` must track `gr_cell_colour()`: `GR_PNG=` is the
     /// documented pre-flight check on the render path, and a dump that draws a
     /// different picture from the window makes a correct renderer look broken.
@@ -1207,7 +1315,8 @@ enum Measure {
     /// falloff turns into a wash -- and the point of this mode is the SHAPE.
     static func rasterPressure(_ v: GridView, _ f: FieldView,
                                x0: Int, y0: Int, w: Int, h: Int,
-                               maxDim: Int = 1024) -> (px: [UInt8], w: Int, h: Int) {
+                               maxDim: Int = 1024,
+                               velocity: Bool = false) -> (px: [UInt8], w: Int, h: Int) {
         let ax0 = max(0, x0), ay0 = max(0, y0)
         let ax1 = min(v.n, x0 + w), ay1 = min(v.n, y0 + h)
         guard ax0 < ax1, ay0 < ay1 else { return ([], 0, 0) }
@@ -1223,14 +1332,31 @@ enum Measure {
                     let x = min(ax1 - 1, ax0 + c * k)
                     let m = v.mat(x, y)
                     let solid = m != Int(GR_EMPTY) && Measure.isStatic(m)
-                    let p = f.p(x / f.ratio, y / f.ratio)
+                    let fx = x / f.ratio, fy = y / f.ratio
                     let o = (r * ow + c) * 3
-                    let rgb: (Double, Double, Double)
+                    let g = (0.055, 0.055, 0.075)
+                    var rgb: (Double, Double, Double)
                     if solid {
                         rgb = (0.30, 0.29, 0.28)
+                    } else if velocity {
+                        let vx = Double(f.vx(fx, fy)), vy = Double(f.vy(fx, fy))
+                        let wr = max(vx, 0.0), wl = max(-vx, 0.0)
+                        let wd = max(vy, 0.0), wu = max(-vy, 0.0)
+                        let sum = wr + wl + wd + wu
+                        if sum <= 0 {
+                            rgb = g
+                        } else {
+                            let d = ((wr * 1.00 + wl * 0.42 + wu * 0.20 + wd * 1.00) / sum,
+                                     (wr * 0.72 + wl * 0.36 + wu * 0.95 + wd * 0.28) / sum,
+                                     (wr * 0.20 + wl * 1.00 + wu * 0.62 + wd * 0.48) / sum)
+                            let t = min(1.0, (sum / 512.0).squareRoot())
+                            rgb = (g.0 + (d.0 - g.0) * t,
+                                   g.1 + (d.1 - g.1) * t,
+                                   g.2 + (d.2 - g.2) * t)
+                        }
                     } else {
+                        let p = f.p(fx, fy)
                         let t = min(1.0, (Double(abs(p)) / 512.0).squareRoot())
-                        let g = (0.055, 0.055, 0.075)
                         let d = p >= 0 ? (1.00, 0.35, 0.12) : (0.22, 0.55, 1.00)
                         rgb = (g.0 + (d.0 - g.0) * t,
                                g.1 + (d.1 - g.1) * t,
@@ -1399,6 +1525,8 @@ struct MeasureConfig {
     ///   1  pressure -- THE MEDIUM's own state (PRD_PARITY item 6). A field
     ///      whose effects are real and whose state is invisible has NEGATIVE
     ///      value under PRINCIPLES 1, so this ships in the same commit.
+    ///   2  velocity -- the OTHER TWO of the medium's three numbers, which the
+    ///      pressure view does not draw. Direction is hue, speed is brightness.
     var view: Int = 0
 
     static func fromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment)
@@ -1421,6 +1549,7 @@ struct MeasureConfig {
         if let v = env["GR_VIEW"] {
             switch v.lowercased() {
             case "pressure", "medium", "1": c.view = 1
+            case "velocity", "flow", "2":   c.view = 2
             default:                        c.view = 0
             }
         }
@@ -1479,6 +1608,13 @@ struct SceneProbe {
     private var lastMedium: MediumResult?
     private var liftsSeen: Int = 0
     private var steersSeen: Int = 0
+    private var wonSeen: Int = 0
+    /// THE THROW at the last sampled step, and the best reading over the run --
+    /// a burst is a transient, so the summary has to say both where it ended and
+    /// how far it got.
+    private var lastThrow: ThrowResult?
+    private var bestThrow: (rise: Int, above: Int, step: UInt64) = (0, 0, 0)
+    private var everAbove: Int = 0
 
     init(kind: SceneKind, size: Int, config: MeasureConfig) {
         self.kind = kind
@@ -1516,12 +1652,30 @@ struct SceneProbe {
         let dbg = grid.debugCounters()
         liftsSeen += Int(dbg[Int(GR_DBG_LIFT)])
         steersSeen += Int(dbg[Int(GR_DBG_STEER)])
+        wonSeen += Int(dbg[Int(GR_DBG_LIFT_WON)])
         let md = MediumResult(step: step,
                               lifts: Int(dbg[Int(GR_DBG_LIFT)]),
                               steers: Int(dbg[Int(GR_DBG_STEER)]),
-                              liftsSeen: liftsSeen, steersSeen: steersSeen)
+                              won: Int(dbg[Int(GR_DBG_LIFT_WON)]),
+                              liftsSeen: liftsSeen, steersSeen: steersSeen,
+                              wonSeen: wonSeen)
         lastMedium = md
         if config.perStep { out.append(md.line()) }
+
+        // THE THROW, on the one scene whose geometry can carry it.
+        if wanted.contains(.throwing) {
+            let tr = Measure.throwing(GridView(grid),
+                                      material: geom.throwMaterial,
+                                      surfaceY: geom.throwSurfaceY,
+                                      centerX: geom.throwCenterX, step: step)
+            lastThrow = tr
+            if tr.rise > bestThrow.rise
+                || (tr.rise == bestThrow.rise && tr.above > bestThrow.above) {
+                bestThrow = (rise: tr.rise, above: tr.above, step: step)
+            }
+            everAbove = max(everAbove, tr.above)
+            if config.perStep { out.append(tr.line()) }
+        }
 
         quiesceMat.push(stats.matHash, step: step)
         quiesceByte.push(stats.byteHash, step: step)
@@ -1621,6 +1775,11 @@ struct SceneProbe {
                      + "seal_r=\(rad) "
                      + "sealed_throughout=\(everLeaked == 0 ? 1 : 0)")
         }
+        if let tr = lastThrow {
+            out.append(tr.line())
+            out.append("THROW best rise=\(bestThrow.rise) above=\(bestThrow.above) "
+                     + "at_step=\(bestThrow.step) ever_above=\(everAbove)")
+        }
         if wanted.contains(.reaction) {
             out.append(contentsOf: traj.lines())
         }
@@ -1653,15 +1812,16 @@ struct SceneProbe {
     func pngDump(grid: Grid, path: String) -> String {
         let v = GridView(grid)
         let r = regionOrFull(v.n)
-        let img = config.view == 1
+        let img = config.view >= 1
             ? Measure.rasterPressure(v, FieldView(grid), x0: r.x, y0: r.y,
-                                     w: r.w, h: r.h, maxDim: config.pngMaxDim)
+                                     w: r.w, h: r.h, maxDim: config.pngMaxDim,
+                                     velocity: config.view == 2)
             : Measure.raster(v, x0: r.x, y0: r.y, w: r.w, h: r.h,
                              maxDim: config.pngMaxDim)
         do {
             try Measure.writePNG(img.px, w: img.w, h: img.h, to: path)
             return "PNG path=\(path) size=\(img.w)x\(img.h) "
-                 + "view=\(config.view == 1 ? "pressure" : "material") "
+                 + "view=\(["material", "pressure", "velocity"][min(config.view, 2)]) "
                  + "region=[\(r.x),\(r.y) \(r.w)x\(r.h)]"
         } catch {
             return "PNG path=\(path) ERROR=\(error)"

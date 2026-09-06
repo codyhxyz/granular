@@ -62,7 +62,8 @@ struct GRCameraBlock {
     float cursorY;
     float brushRadius;    // cells
     float cursorValid;    // >0.5 -> draw the brush ring
-    /// VIEW MODE. 0 = material, 1 = THE MEDIUM (see gr_pressure_colour below).
+    /// VIEW MODE. 0 = material, 1 = the medium's PRESSURE, 2 = the medium's
+    /// VELOCITY (see gr_pressure_colour and gr_velocity_colour below).
     /// A float because the block is eight consecutive Float32s and staying
     /// homogeneous is the whole reason the two sides cannot disagree about
     /// alignment; it is compared, never arithmetic.
@@ -74,6 +75,8 @@ struct GRCameraBlock {
 /// the render path reports a false alarm against a correct renderer.
 #define GR_VIEW_MATERIAL 0
 #define GR_VIEW_PRESSURE 1
+#define GR_VIEW_VELOCITY 2
+#define GR_VIEW_COUNT    3
 
 struct GRVaryings {
     float4 position [[position]];
@@ -273,6 +276,59 @@ static inline float3 gr_pressure_colour(int p, bool solid)
     return mix(ground, (p >= 0) ? hot : cold, t);
 }
 
+// ---------------------------------------------------------------------------
+//  THE VELOCITY VIEW MODE -- the other half of the field, and the same debt.
+// ---------------------------------------------------------------------------
+//  The medium stores THREE numbers per field cell and the pressure view draws
+//  ONE. vx and vy were computed, clamped, stored, read back through FieldView
+//  and displayed by nothing, which is the same PRINCIPLES 1 debt this file
+//  already paid once, at a third the scale -- and it is what an independent
+//  verifier of PRD_PARITY item 6 asked for by name.
+//
+//  DIRECTION IS HUE, SPEED IS BRIGHTNESS, and both come out of ONE blend of
+//  four axis colours weighted by the positive parts of the two components. No
+//  atan2, no HSV conversion, no branch on a quadrant: the weights are
+//  max(+/-v, 0), which is exactly a bilinear read of the colour wheel at the
+//  four cardinal points, and a cell moving up-and-right lands between the two
+//  colours the way a reader expects.
+//
+//      right  amber      left   indigo
+//      up     mint       down   rose
+//
+//  The two AXES are far apart in hue and the two ENDS of each axis are
+//  complementary, so "which way is the medium blowing" is answerable from the
+//  colour alone, and a shear -- amber against indigo across two cells -- is the
+//  most visible thing in the picture, which is what a wake and a jet are.
+//
+//  SAME SQRT RAMP AND SAME 512 NORMALISER AS THE PRESSURE VIEW, for the same
+//  reason (the falloff is the subject, and a linear ramp renders the tail
+//  black) and so that the two modes can be compared by eye without rescaling.
+//  Speed is the L1 norm |vx| + |vy|: it is the cheapest norm that is zero only
+//  at rest, and the choice cannot mislead because the hue already carries the
+//  direction the magnitude belongs to.
+//
+//  STATIC MATTER IS DRAWN AS ITSELF, dimmed, exactly as in the pressure view:
+//  a still region beside a moving one is not evidence of a wall unless the wall
+//  is visible.
+static inline float3 gr_velocity_colour(int vx, int vy, bool solid)
+{
+    if (solid) return float3(0.30, 0.29, 0.28);
+    const float3 ground = float3(0.055, 0.055, 0.075);
+
+    const float wr = max(float(vx), 0.0), wl = max(float(-vx), 0.0);
+    const float wd = max(float(vy), 0.0), wu = max(float(-vy), 0.0);
+    const float sum = wr + wl + wd + wu;
+    if (sum <= 0.0) return ground;
+
+    const float3 dir = (wr * float3(1.00, 0.72, 0.20)     // right: amber
+                      + wl * float3(0.42, 0.36, 1.00)     // left:  indigo
+                      + wu * float3(0.20, 0.95, 0.62)     // up:    mint
+                      + wd * float3(1.00, 0.28, 0.48))    // down:  rose
+                     / sum;
+    const float t = clamp(sqrt(sum / 512.0), 0.0, 1.0);
+    return mix(ground, dir, t);
+}
+
 fragment float4 render_fragment(GRVaryings in [[stage_in]],
                                 texture2d<uint, access::read> grid [[texture(0)]],
                                 constant GRUniforms &u [[buffer(3)]],
@@ -314,8 +370,11 @@ fragment float4 render_fragment(GRVaryings in [[stage_in]],
             if (cam.view > 0.5) {
                 const uint fi = gr_field_of_cell(u, ip);
                 const uint mm = gr_mat(b);
-                acc += gr_pressure_colour((int)field[fi].p,
-                                          !gr_is_void(mm) && gr_ladder(mm) == 0u);
+                const bool rock = !gr_is_void(mm) && gr_ladder(mm) == 0u;
+                acc += (cam.view > 1.5)
+                     ? gr_velocity_colour((int)field[fi].vx,
+                                          (int)field[fi].vy, rock)
+                     : gr_pressure_colour((int)field[fi].p, rock);
                 continue;
             }
             float3 cc = gr_cell_colour(b);
