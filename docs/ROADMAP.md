@@ -192,38 +192,69 @@ idea that can actually fail.
 
 ## 3 -- ELEMENT GROUPING AND EXPANSION
 
-**Hard constraint, and it is the first thing to settle: THE MATERIAL ID IS FOUR BITS.**
+**CORRECTION, 2026-09-05. The first version of this section said the material id is four
+bits and that a sixth element would force a cell format change. THAT WAS WRONG, it was
+published wrong, and it is corrected here rather than quietly edited.** It was written by
+reading `GR_MAT_MAX` and inferring the cell layout instead of reading the cell layout. The
+full investigation is in `docs/ELEMENTS.md`; the corrected constraints are below and every
+one of them was re-verified against the source.
 
-    #define GR_MAT_MAX 16          GranularShaderTypes.h:77
-    ids 0..10 used                 empty stone sand water oil lava fire smoke steam plant ash
-    ids 11..15 free                5 slots
+**The material id is a FULL BYTE.** `GranularShaderTypes.h:30` -- byte 0 of the cell is the
+material. There is no format change waiting, no bit to find, no save break.
 
-So "a whole bunch more" is not a table edit. Past five new elements it is a **CELL FORMAT
-CHANGE**, and the 32-bit cell is already tight:
+    #define GR_MAT_MAX 16        the only thing capping the catalogue
+    gr_mat(c) = c.x & (GR_MAT_MAX - 1)     GranularCommon.h:246, the corruption mask
+    ids 0..10 used, 11..15 free            5 slots
 
-    material   4 bits    (this is what has to widen)
-    regA                 probability decorrelation -- must not be stolen, removing it
-                         crystallises pile flanks
-    regB                 decay age, live since the decay rows shipped
-    flags bit 0          free
-    flags bits 1-3       GR_F_MOM, momentum rung
-    flags bits 4-6       GR_F_KICK, the P6 kick budget
-    flags bit 7          free
+Raising the ceiling to 32 is **one `#define`**. The mask follows it automatically.
 
-Widening material to 8 bits buys 256 elements and costs four bits that currently do not
-exist. **Decide this before authoring content**, because every save file, every scene, and
-every table row depends on it. Options worth costing:
-- Widen the cell to 64 bits. Doubles memory traffic, and README.md's measurements say
-  memory bandwidth is the wall at 4096^2. Probably the wrong trade.
-- Widen material to 8 bits by taking regB down and moving decay age elsewhere.
-- Keep 16 and treat scarcity as a design constraint. PRINCIPLES 8 already argues that
-  twenty elements that compose well beat 195 that do not, and PRD_PARITY's scope decision
-  says the same. **This deserves a real argument rather than an assumption that more is
-  better.**
+**The real wall is 32, and it is in a different function than anyone expected.**
+`gr_blocker_accept()` (`GranularCommon.h:640`) packs one bit per material into a `uint`:
 
-**Grouping** is cheap and should happen regardless: the table already has a `tags` column
-and tag-class matching, so categories are expressible today without a format change. Group
-first, count the result, then decide whether the ceiling actually binds.
+    for (uint b = 0; b < GR_MAT_MAX; ++b) if (...) acc |= (1u << b);
+
+At `GR_MAT_MAX` above 32 that shift runs off the end of the word. So the catalogue is
+cheap up to 32 and expensive after it.
+
+**The flags byte has ONE free bit, not two.** Bit 0 is `GR_F_FLOW` and it is live -- written
+by every hop and diagonal, read as the side preference in RULE 3, re-seeded at rest.
+
+    bit 0        GR_F_FLOW      LIVE
+    bits 1-3     GR_F_MOM       momentum rung
+    bits 4-6     GR_F_KICK      the P6 kick budget
+    bit 7        free           the only one
+
+**Two more limits worth knowing before authoring content:**
+- The tag byte has **7** usable bits, not 8: the top bit aliases `GR_DECAY`.
+- `lifetime` is a `GR_U8`, so **no decay row can exceed 255 steps, about 2.1 seconds**.
+  That means "slow ambient processes" -- the gap PRD_PARITY records as still missing -- is
+  UNREACHABLE through decay rows by construction. It is reachable only as a low-probability
+  contact row. Anyone who plans to grow moss should know that before they start.
+
+### Do NOT fill all five slots, and the reason is an instrument, not a budget
+
+`VerifyStats.strayCount` (`Verify.swift:28`) is defined as the count over
+`GR_MAT_COUNT ..< GR_MAT_MAX` -- cells whose material id is outside the declared catalogue.
+**Fill all five slots and that range is empty, so `stray` becomes structurally zero, while
+`nonneg.sh` goes on asserting `stray=0` across thirteen scenes and measuring nothing.**
+A live corruption detector silently becomes a tautology, and nothing in the harness would
+report the change.
+
+Leave at least one slot spare, or raise `GR_MAT_MAX` to 32 -- which restores sixteen spares
+and costs one define plus an A/B proving the table growth is free.
+
+### The ceiling is not what binds. THE PERF BUDGET IS.
+
+`Materials.h` measures the last table growth at **+4.0% on soup**, paid per contact row that
+busy movers match. Soup is currently at 239.7 steps/s against a 240.0 floor (item 0). So the
+question is not "can we afford more ids" -- we can, trivially -- it is "can we afford more
+CONTACT ROWS", and today the answer is no until item 0 is closed. Prefer elements whose
+`tags` are 0, because a zero mask costs the contact scan nothing.
+
+**Grouping needs no format change -- confirmed.** Six classes (void, structure, powder,
+liquid, gas, energy) derive exactly from columns that already exist, with one precedence
+rule: test `emissive` first, or lava classifies as a powder. Cost is two extra bytes in
+`palette_dump`. Do not spend tag bits on it.
 
 ---
 
