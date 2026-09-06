@@ -1,134 +1,236 @@
+<p align="center">
+  <img src="docs/images/hero-tank-collapse.gif" alt="Dam-break collapsing into a level pool" width="480">
+</p>
+
 # granular
 
-GPU-native falling sand. Metal compute, Apple Silicon, unified memory.
+GPU-native falling sand — Metal compute, Apple Silicon, unified memory.
 
-*(Working name — trivially renameable while the folder is this young.)*
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Apple%20Silicon-blue)](#build)
+[![Swift](https://img.shields.io/badge/Swift-6-orange?logo=swift&logoColor=white)](#build)
+[![Metal](https://img.shields.io/badge/GPU-Metal-black?logo=apple&logoColor=white)](#architecture)
+[![License](https://img.shields.io/badge/license-unset-lightgrey)](#licence)
 
-## The bet
+## What this is
 
-Every well-known falling sand game runs its simulation on the CPU. Noita is CPU
-(64×64 chunks, checkerboard threading, dirty rects). The Powder Toy is CPU
-(a particle array with a grid index). Sandspiel is CPU (Rust/WASM, WebGL only for
-display).
+- Falling sand in the Powder Toy tradition, built GPU-first rather than ported.
+- Every well-known falling sand game runs its simulation on the CPU: Noita
+  (64×64 chunks, checkerboard threading), The Powder Toy (a particle array
+  over a 612×384 = 235k-cell world), Sandspiel (Rust/WASM, GPU only for
+  display). The genre is sized to a CPU budget — roughly one screen.
+- This one is GPU-native: propose/commit conflict resolution on the GPU, one
+  property-table-driven rule evaluator with zero kernel branches on material
+  id, gather-only semantics (no atomics, no scatter), unified memory on
+  Apple Silicon.
+- What that buys, measured: exact per-step mass conservation, bit-identical
+  determinism across processes, threadgroup shapes, halo sizes and batch
+  sizes, and a simulated world far larger than the screen it's viewed
+  through (2048²–4096² sustained — see [Performance](#performance)).
+- Determinism is load-bearing, not a nicety — it's the precondition for
+  shared saves and replays.
+- Clean-room implementation: genre conventions and mechanics aren't
+  copyrightable and are rebuilt from first principles here. Not a port, a
+  fork, or a clone of The Powder Toy (GPL-3.0) — see
+  [Clean-room](#clean-room).
 
-That means the entire genre is sized to a CPU budget: a world roughly one screen
-large. The Powder Toy's world is 612 × 384 = 235k cells.
+## Features
 
-A modern GPU should do **16.7M cells (4096²) at 60fps** — about 70× the world.
-The interesting thing that unlocks isn't a faster sand game, it's a falling sand
-world *larger than the screen you view it through*. And in 3D the GPU stops being
-optional at all: 512³ is 134M voxels, which no CPU will ever touch.
+- One evaluator, zero kernel branches on material id — materials differ only
+  by rows in a property table (density rank, ladder bitmask, dispersion
+  reach, travel/viscosity, reaction tags).
+- Propose/commit scheme: exact per-step mass conservation and bit-identical
+  determinism across processes, threadgroup shapes, halo sizes and batch
+  sizes.
+- 11 materials — empty, stone, sand, water, oil, lava, fire, smoke, steam,
+  plant, ash — on a closed reaction graph (combustion produces ash instead
+  of deleting matter; lava has a melt-back edge; water/fire close a
+  condensation loop).
+- Liquids get interior mobility (a dam break slumps into a wedge and levels
+  out) while powders keep a skin-only settling rule, matching the BCRE
+  two-phase model of granular flow.
+- Fire propagates as a connected front (clustering-biased ignition) instead
+  of a probabilistic bloom of isolated cells, and emits an emissive halo in
+  the render pass.
+- Gases (smoke, steam) rise and plume with momentum and lateral wander
+  instead of painting their container solid.
+- A coarse 4:1 fixed-point pressure/velocity field (Jacobi-relaxed,
+  gather-only, no atomics, no floats) couples out as a ladder bias — a
+  pressure burst can throw matter into the air, capped by a per-cell kick
+  budget so a thrown grain lands and comes to rest.
+- Three render view modes — material, pressure, velocity — selectable at
+  runtime.
+- Headless `--bench` / `--verify` / `--paint-test` modes. Every performance
+  and correctness claim in this document comes from one of these, never
+  from watching the window.
 
-This repo exists to find out whether that holds.
+## Build
 
-## The hard part
-
-Falling sand looks embarrassingly parallel and isn't. On a CPU, when a grain falls
-into an empty cell, iteration order *is* the conflict resolution and it's free. On a
-GPU every cell evaluates at once, so two grains targeting one cell either duplicate
-matter or delete it.
-
-Three candidate resolutions, and the tradeoff that matters is determinism:
-
-| Scheme | Deterministic | Conserves mass | Cost |
-|---|---|---|---|
-| Margolus 2×2 blocks | yes, structurally | yes, by construction | ≤1 cell/step, blocky anisotropy |
-| Propose / commit | yes, given a stable tie-break | must be earned | 2–3 passes per step |
-| Atomics on destination | **no** | must be earned | cheapest; costs you saves/replays |
-
-Determinism is not optional if shared saves are ever a goal — that's the thing that
-makes a falling sand game a community rather than a toy.
-
-## Design commitments
-
-- **Materials are data, not code.** A property table (density, viscosity,
-  flammability, phase-transition points, reaction pairs) driving one rule evaluator.
-  Not 195 hand-written update functions — on a 32-wide SIMD group, a tile holding ten
-  materials serializes through ten branch paths. Twenty materials that compose well
-  beat 195 that don't interact.
-- **Fields get their own passes.** Pressure, velocity, ambient heat are Jacobi/stencil
-  solves — the single most GPU-shaped workload there is, and where the good explosions
-  come from.
-- **Headless benchmark mode is a first-class feature**, not an afterthought. Perf
-  claims come from `--bench`, never from watching a window.
-
-## Build and run
+Requires macOS 15+ on Apple Silicon and a Swift 6 toolchain (tested with
+Swift 6.3.3 / Xcode 26.6). Plain SwiftPM — no `.xcodeproj`, no storyboards.
 
 ```sh
 swift build                 # debug
 swift build -c release      # required for any number you intend to quote
 ```
 
-Plain SwiftPM, no `.xcodeproj`, no storyboards. Metal shaders under
-`Sources/granular/Kernels/` are compiled by a SwiftPM build-tool plugin that
-shells out to `xcrun metal`, linked into one `granular.metallib`, and embedded
-in the binary as base64. **A shader syntax error fails `swift build` with exit
-status 1**, with normal file:line diagnostics.
+Metal shaders under `Sources/granular/Kernels/` are compiled by a SwiftPM
+build-tool plugin that shells out to `xcrun metal`, linked into one
+`granular.metallib`, and embedded in the binary as base64. A shader syntax
+error fails `swift build` with exit status 1, with normal file:line
+diagnostics.
 
-Three modes:
+## Run
 
 ```sh
+# window -- for a human to look at, never as an automated check
+granular --scale 1 --size 1024
+
 # headless timing -- the ONLY source of performance claims
-granular --bench --scheme passthrough --size 4096 --steps 500 --warmup 50 --batch 8
+granular --bench --scene soup --size 2048 --steps 200 --batch 8
 
 # headless correctness -- per-material counts and checksums, built to diff
-granular --verify --scheme margolus --size 1024 --steps 200 --seed 7
-
-# window, for a human to look at. never run this as an automated check.
-granular --scale 1 --size 1024
+granular --verify --scene tank --size 256 --steps 2000
 ```
 
-`granular --help` lists everything. Schemes are `null`, `passthrough`,
-`margolus`, `propose-commit`.
+`granular --help` lists every flag and scene.
 
-## Where the scaffold stands
+## Controls
 
-The harness is complete and measured; the two candidate schemes are compiling,
-mass-conserving no-ops waiting for their kernels. The interface they target is
-`docs/KERNEL_INTERFACE.md`.
+Window mode only:
 
-Baseline, Apple M5 (10 GPU cores, 32 GB unified), macOS 27, release, 4096²
-(16.78 M cells), `--batch 8`, 500 steps after 50 warmup:
+| Input | Action |
+|---|---|
+| Left-click / drag | Paint the selected material |
+| Ctrl-click, right-click, or drag | Erase |
+| Option/Cmd + drag, or middle-button drag | Pan |
+| Scroll or pinch | Zoom, centered on the cursor |
+| Shift + scroll | Adjust brush radius |
+| `[` / `]` | Shrink / grow brush radius |
+| `0`–`9` | Select material by id |
+| `-` / `=` | Cycle to the previous / next material |
+| `v` | Cycle view mode: material → pressure → velocity |
+| Space | Pause / resume |
+| `.` | Single-step (pauses first) |
 
-| Scheme | ms/step | GPU ms/step | steps per 16.7 ms frame | what it measures |
-|---|---|---|---|---|
-| `null` | 0.137 | 0.136 | 122 | thread-launch floor, zero memory traffic |
-| `margolus` stub | 0.042 | 0.041 | 399 | launch floor, 4.2 M block-threads |
-| `passthrough` | 0.327 | 0.327 | 51 | full ping-pong round trip |
-| `propose-commit` stub | 0.553 | 0.552 | 30 | 2 dispatches, intent + identity commit |
+## Scenes
 
-A trivial dispatch costs 3.2 µs; thread launch alone costs 0.136 ms for 16.8 M
-threads. `passthrough` moves 33.6 MB/step in 0.327 ms — **103 GB/s effective**,
-roughly 70% of this machine's LPDDR5X peak, which says the measurement is real
-and the memory system, not the harness, is the wall.
+`--scene NAME`:
 
-The headline so far: **a full-grid double-buffered pass over 16.7 M cells costs
-1/50th of a 60 Hz frame.** Raw memory traffic is not what will break this. Any
-failure to hit 60 fps will come from the kernel logic, and the two schemes start
-from very different floors — Margolus at 0.041 ms because in-place lets it skip
-writes on inert blocks, propose/commit at 0.552 ms because ping-pong obliges it
-to write all 16.7 M cells every step whether or not anything moved.
+| Scene | What it is / tests |
+|---|---|
+| `default` | Stone/sand/water, no reaction can fire — the scene the mass-conservation claim is made on |
+| `mixed` | `default` plus lava/oil/fire/plant pockets |
+| `soup` | 92% occupancy, nine materials, every reaction row under pressure — the benchmark worst case |
+| `pile` | Hopper onto a floor — `--verify` prints `REPOSE` (angle of repose) |
+| `tank` | 256-wide water basin, dam-break — `--verify` prints `LEVEL` and `SLOPE` (mid-collapse wedge shape) |
+| `tankoil` | Same basin filled with oil — the live control for the interior-mobility rule (oil must not wedge) |
+| `vessel` | Sealed 45° diamond — `--verify` prints `LEAK`, the diagonal-wall containment test |
+| `layers` | Inverted oil/water/sand — `--verify` prints `ORDER` (buoyancy) |
+| `lavawater`, `lavaash` | Lava-cooling reaction scenes |
+| `oilfire` | Burning oil pool — fire front, gas plume, and pressure-burst scenes |
+| `garden` | Burning plant bed — combustion and smoke plume |
+| `burst` | Flat sand bed with a burning column beneath it — the pressure-burst throw scene |
 
-## Licensing — read before contributing
+## Screenshots
 
-This is a **clean-room** implementation.
+<p align="center">
+  <img src="docs/images/screenshot-tank-collapse.png" width="240" alt="tank scene mid-collapse, a wedge-shaped slope">
+  <img src="docs/images/screenshot-oilfire.png" width="240" alt="oilfire scene, a connected fire front with an emissive halo">
+  <img src="docs/images/screenshot-garden.png" width="240" alt="garden scene, a burning plant bed with a smoke plume">
+</p>
 
-The Powder Toy is **GPL-3.0**. Copying its code, element data tables, or save format
-would make this a derivative work and force GPL-3 on everything downstream — which
-would mean shipping full source to any Steam buyer, who could then redistribute it
-freely. That forecloses the commercial option permanently.
+## Verification / testing
 
-Mechanics, physics, and genre conventions are **not** copyrightable. Expression is.
+- `./nonneg.sh` — the three non-negotiables, checked in under a minute:
+  exact per-step mass conservation (strong form: on every scene, every
+  material with no reaction row must satisfy `min == max` across *every*
+  sampled step, not just `total_delta == 0`), bit-identical determinism
+  across processes/threadgroup shapes/halo sizes, and the sealed `vessel`
+  scene holding every material — with `GR_SEAL_SHRINK` as a positive
+  control that must show a leak.
+- `./scenes-regress.sh` — the permanent regression battery: cross-process
+  determinism, threadgroup-shape and halo agreement, and PASS/FAIL bands
+  per scene for repose angle, water levelling, viscosity, density ordering
+  and reaction burnout. Includes a mid-transient `SLOPE` assertion so a body
+  of water that stands as a vertical wall for hundreds of steps before
+  leveling cannot pass by looking only at the endpoint.
+- `--paint-test` — headless exercise of the brush path: paints every
+  material, erases, strokes over the world edge, steps the kernel, and
+  asserts the world is still legal. Exit 1 on any failure.
+- `./first-look.sh` — opens the scenes a human should watch, at a readable
+  zoom, with what to look for printed above each. Window mode; never run
+  as an automated check.
 
-So the rule is simple and absolute:
+## Performance
 
-> **Do not read The Powder Toy's source while writing code for this repo.**
-> No copied code. No copied element tables. No copied save format. No transcribed
-> magic constants.
+Apple M5, 10 GPU cores, macOS Darwin 27, headless `--bench`/`--verify`.
 
-Prior art may be cited conceptually (papers, talks, public devblogs). Implementation
-gets derived from first principles here. Keeping that line clean now is far cheaper
-than auditing for it later, and it keeps both the Steam and the open-source doors open.
+**Current** (2048² / 4.2M cells, `--batch 8`, all reaction/mobility/pressure
+work landed):
 
-License: **TBD** — deliberately unset until the Steam-vs-OSS call is made. Clean-room
-discipline is what keeps that a real choice.
+| Scene | ms/step | steps/s | Source |
+|---|---|---|---|
+| `default` | 2.274 | 440 | commit `55246f8` |
+| `tank` | 1.384 | 723 | commit `55246f8` |
+| `oilfire` | 1.432 | 698 | commit `55246f8` |
+| `soup` (worst case, 92% occupancy) | 4.172 | 239.7 | commit `2b8a4bf` |
+
+**Baseline**, for comparison (same grid, before interior mobility / the
+closed reaction graph / the pressure field landed, commit `ad1935f`):
+
+| Measurement | Command | Value |
+|---|---|---|
+| `default` throughput | `--bench --size 2048 --steps 200 --batch 8` | 781 steps/s |
+| `soup` throughput | same, `--scene soup` | 261 steps/s |
+| `tank` throughput | same, `--scene tank` | 903 steps/s |
+| Sand repose angle | `--verify --scene pile --size 512 --steps 12000` | 28.33° (unaffected by later liquid work) |
+| `tank` time-to-level | `--verify --scene tank --size 256 --steps 2000` | 1299 steps → **211 steps** once liquids got interior mobility |
+| Sealed vessel (2000 steps) | `--verify --scene vessel --size 256 --steps 2000` | `escaped=0 held=14156 sealed=1` |
+
+**Earlier headless ceiling test** (three-material scaffold, before the
+current material/reaction set — see `FINDINGS.md`):
+
+| Grid | Scheme | ms/step | sim steps per 16.67ms frame |
+|---|---|---|---|
+| 4096² (16.7M cells) | propose/commit | 2.22 | 7.5 |
+| 4096² (16.7M cells) | Margolus (rejected — leaks through corner-touching diagonal walls) | 0.139 | 120 |
+
+## Architecture
+
+- **Propose/commit**, two GPU dispatches per step. Propose writes an intent
+  buffer as a pure function of the source cell; commit resolves every
+  destination's winner by a strict total order over immutable inputs — a
+  bijection, so mass conservation is free by construction and the result is
+  reproducible.
+- **Materials are rows, never code.** One rule evaluator reads a property
+  table (density rank, ladder bitmask, dispersion reach, travel distance,
+  reaction tags); adding a material never adds a kernel branch.
+- **Reactions are keyed on the ordered pair `(mover, blocker)`** and
+  evaluated exactly where a move is rejected — no separate adjacency-scan
+  pass.
+- **A coarse pressure field**: a 4:1 fixed-point (int16 Q8) pressure/velocity
+  grid, double-buffered, advanced by semi-Lagrangian advection clamped to
+  ±1 coarse cell plus one Jacobi relaxation pass — integer-only, hand-rolled
+  bilinear sampling, no hardware sampler (its precision is
+  implementation-defined and a cross-device determinism hazard). It runs in
+  its own dispatch strictly between commit and the next propose, and
+  couples out only as a sign-per-axis ladder bias — it reorders what a
+  mover tries first, and above a threshold offers the against-gravity rung;
+  it never adds displacement and never overrides containment.
+
+## Clean-room
+
+- The Powder Toy is GPL-3.0. Mechanics, physics and genre conventions are
+  not copyrightable; expression is. This project's code, material tables,
+  reaction rows and save format were derived from first principles, not
+  copied or adapted from The Powder Toy or any other GPL falling-sand
+  implementation.
+- The Powder Toy's source was never read while writing this project — every
+  agent that has touched this repository attests to that rule explicitly in
+  its own commit message.
+
+## Licence
+
+- Intentionally unset. A public repository with no LICENSE file defaults to
+  all-rights-reserved, which is deliberate here: it keeps a future
+  Steam-vs-open-source decision open rather than foreclosing it.
