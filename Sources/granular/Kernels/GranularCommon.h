@@ -637,6 +637,7 @@ inline int gr_probe(uint moverRows, uint blocker) {
 
 /// Bit b set iff material b, used as a BLOCKER, matches some row in moverRows.
 /// Every table index in here is a literal, so it folds to pure ALU.
+static_assert(GR_MAT_MAX <= 32, "gr_blocker_accept returns one bit per material in a uint");
 inline uint gr_blocker_accept(uint moverRows) {
     uint acc = 0u;
     for (uint b = 0u; b < (uint)GR_MAT_MAX; ++b) {

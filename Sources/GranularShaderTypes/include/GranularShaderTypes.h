@@ -74,7 +74,13 @@
 /// Property tables are sized to this and material ids are masked with
 /// GR_MAT_MAX-1 before indexing, so a corrupt byte can never index out of
 /// bounds. Must be a power of two >= GR_MAT_COUNT.
-#define GR_MAT_MAX   16
+///
+/// 32 IS A HARD CEILING, NOT A DEFAULT. The byte holds 256 ids, but
+/// gr_blocker_accept() (GranularCommon.h) and gr_static_mask() (Field.metal)
+/// each return one bit per material in a `uint`; at 33 the first silently
+/// mis-accepts on the propose hot path. Past 32 is a structural change (split
+/// masks), not an edit here. The static_assert below enforces it.
+#define GR_MAT_MAX   32
 
 // ---------------------------------------------------------------------------
 //  FLAGS BYTE

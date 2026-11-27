@@ -377,7 +377,7 @@
 /// excluded because it equals the deadband.
 #define GR_F_LIFT   48
 
-/// WHICH MATERIALS ARE OBSTRUCTION, as a 16-bit mask, computed with LITERAL
+/// WHICH MATERIALS ARE OBSTRUCTION, as a 32-bit mask (one bit per GR_MAT_MAX), computed with LITERAL
 /// indices so it folds to a constant at compile time and the gather does zero
 /// table loads. Same trick, and the same reason, as gr_blocker_accept() in
 /// GranularCommon.h: the alternative is two `constant` reads per world cell,
@@ -390,8 +390,13 @@ inline uint gr_static_mask() {
     return GR_SM_BIT(0)  | GR_SM_BIT(1)  | GR_SM_BIT(2)  | GR_SM_BIT(3)
          | GR_SM_BIT(4)  | GR_SM_BIT(5)  | GR_SM_BIT(6)  | GR_SM_BIT(7)
          | GR_SM_BIT(8)  | GR_SM_BIT(9)  | GR_SM_BIT(10) | GR_SM_BIT(11)
-         | GR_SM_BIT(12) | GR_SM_BIT(13) | GR_SM_BIT(14) | GR_SM_BIT(15);
+         | GR_SM_BIT(12) | GR_SM_BIT(13) | GR_SM_BIT(14) | GR_SM_BIT(15)
+         | GR_SM_BIT(16) | GR_SM_BIT(17) | GR_SM_BIT(18) | GR_SM_BIT(19)
+         | GR_SM_BIT(20) | GR_SM_BIT(21) | GR_SM_BIT(22) | GR_SM_BIT(23)
+         | GR_SM_BIT(24) | GR_SM_BIT(25) | GR_SM_BIT(26) | GR_SM_BIT(27)
+         | GR_SM_BIT(28) | GR_SM_BIT(29) | GR_SM_BIT(30) | GR_SM_BIT(31);
 }
+static_assert(GR_MAT_MAX == 32, "gr_static_mask lists literal ids 0..31; keep it in step with GR_MAT_MAX");
 
 // ===========================================================================
 //  PASS A -- THE 16:1 REDUCTION (obstruction + divergence source, one gather)

@@ -1416,8 +1416,8 @@ kernel void propose_step(device const uchar4        *src     [[buffer(0)]],
     //  ladder is non-empty, so only three are genuinely new.
     //
     //  The row lookups are then folded out of the neighbour loop entirely by
-    //  gr_blocker_accept(), which answers "which of the sixteen materials would
-    //  match, as a blocker, for THIS mover?" in one 16-bit mask over indices
+    //  gr_blocker_accept(), which answers "which of the GR_MAT_MAX materials would
+    //  match, as a blocker, for THIS mover?" in one 32-bit mask over indices
     //  that are all literals -- so it compiles to arithmetic, with no table
     //  loads at all. Testing a neighbour becomes one shift. That took the pass
     //  from 8.89 ms to 6.00 ms at 4096 soup.
