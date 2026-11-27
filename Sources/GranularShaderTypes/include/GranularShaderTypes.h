@@ -438,8 +438,28 @@ typedef struct {
     /// Temperature a cell of this material is AUTHORED at (scene generation,
     /// the brush). Never read by a kernel: authoring is host code (PRINCIPLES 7).
     GR_U16 init;
-    GR_U8 _pad[2];
+    /// CONDUCTANCE, 0..255, per sub-step. The flux across an edge is
+    /// min(k_a, k_b) * (T_b - T_a) / GR_T_FLUX_DEN, so 255 moves ~25% of the
+    /// difference per edge per step. STABILITY BOUND: four edges at the maximum
+    /// must stay below one whole difference, i.e. 4 * 255 < GR_T_FLUX_DEN --
+    /// static_asserted in Kernels/Thermal.h. On the VOID row this is the SURFACE
+    /// exchange rate: a void neighbour is an ambient reservoir (pc_emit holds
+    /// every void at GR_T_AMBIENT), so an exposed surface cools toward ambient
+    /// and nothing else in the engine has to know.
+    GR_U8 conduct;
+    GR_U8 _pad[1];
 } GRThermal;
+
+#define GR_T_FLUX_SHIFT 10
+#define GR_T_FLUX_DEN   (1 << GR_T_FLUX_SHIFT)
+
+/// GRUniforms.thermal bits.
+/// SURFACE -- edges to the void exchange heat (the void row's `conduct`).
+/// Cleared by GR_SURFACE=0: the POSITIVE CONTROL for diffusion's conservation
+/// claim. With it clear, every edge in the world is matter-to-matter or
+/// insulating, and the non-void temperature sum must be EXACTLY constant in any
+/// scene where no matter becomes void.
+#define GR_THERMAL_SURFACE 1
 
 // Tag classes. Keep this list short -- PRINCIPLES §8 budgets design attention
 // on the ~10 tags, not the ~20 materials.
@@ -564,6 +584,7 @@ typedef struct {
     GR_UINT medium;     // GR_MEDIUM_* bits. The field is advanced and displayed
                         // whatever this holds; these bits only decide whether
                         // propose READS it, and whether the coupling is counted.
+    GR_UINT thermal;    // GR_THERMAL_* bits (docs/HEAT.md).
 } GRUniforms;
 
 #define GR_FLAG_DOUBLE_BUFFER 1   // set when src and dst are DIFFERENT buffers

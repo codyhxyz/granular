@@ -572,6 +572,7 @@
 //
 
 #include "GranularCommon.h"
+#include "Thermal.h"
 
 // ===========================================================================
 //  Small pure predicates
@@ -1784,31 +1785,38 @@ inline int pc_blocker_row(device const uchar4 *src,
 }
 
 // ---------------------------------------------------------------------------
-//  pc_emit -- THE ONLY WAY commit_step WRITES. Cell and temperature together.
+//  pc_emit -- THE ONLY WRITE IN commit_step. Cell and temperature together.
 //
 //  `from` is the index the output cell's MATTER came from: the winner w, the
-//  swap partner di, or ci itself. The temperature is read from that same index,
-//  so heat is transported by exactly the permutation that transports matter
-//  and needs no conservation argument of its own beyond L1's. A VOID output
+//  swap partner di, or ci itself. The temperature written is th_diffused(from)
+//  (Kernels/Thermal.h): that cell's time-t temperature after one conserving
+//  diffusion step, so heat is diffused and then carried by exactly the
+//  permutation that carries matter. Called from ONE site, at the end of
+//  commit_step -- see Thermal.h for why that is a measured requirement. A VOID output
 //  (manufactured by a departure, or by a decay to EMPTY inside pc_age) is
 //  forced to GR_T_AMBIENT: the void is vacuum and holds no heat. That rule is
 //  keyed on the OUTPUT material, so no branch above has to remember it.
 // ---------------------------------------------------------------------------
 inline void pc_emit(device uchar4 *dst, device ushort *tdst,
-                    device const ushort *tsrc, uint ci, uchar4 cell, uint from)
+                    device const uchar4 *src, device const ushort *tsrc,
+                    constant GRUniforms &u, uint ci, uchar4 cell, uint from)
 {
-    dst[ci]  = cell;
-    tdst[ci] = gr_is_void(gr_mat(cell)) ? (ushort)GR_T_AMBIENT : tsrc[from];
+    dst[ci] = cell;
+    if (gr_is_void(gr_mat(cell))) { tdst[ci] = (ushort)GR_T_AMBIENT; return; }
+    const uint2 g = uint2(from % u.stride - u.halo, from / u.stride - u.halo);
+    tdst[ci] = th_diffused(src, tsrc, u, from, g);
 }
 
-kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
-                        device uchar4              *dst     [[buffer(1)]],
-                        device const uchar         *intent  [[buffer(2)]],
-                        constant GRUniforms        &u       [[buffer(3)]],
-                        device atomic_uint         *dbg     [[buffer(4)]],
-                        device const ushort        *tsrc    [[buffer(9)]],
-                        device ushort              *tdst    [[buffer(10)]],
-                        uint2 gid [[thread_position_in_grid]])
+struct PcOut { uchar4 cell; uint from; };
+inline PcOut pc_out(uchar4 cell, uint from) { PcOut o; o.cell = cell; o.from = from; return o; }
+
+/// commit_step's DECISION: what lands at ci, and the index its matter came
+/// from. Every former write site is now a `return pc_out(cell, from)`, so the
+/// kernel below has exactly ONE write site and the temperature arithmetic is
+/// inlined once, not once per branch.
+inline PcOut pc_commit_decide(device const uchar4 *src, device const uchar *intent,
+                              constant GRUniforms &u, device atomic_uint *dbg,
+                              uint2 gid)
 {
     const uint2 c  = gr_cell(u, gid);
     const uint  ci = gr_index(u, c);
@@ -1833,9 +1841,7 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
             atomic_fetch_add_explicit(&dbg[GR_DBG_LIFT_WON], 1u,
                                       memory_order_relaxed);
         }
-        pc_emit(dst, tdst, tsrc, ci,
-                pc_age(pc_retag_motion(src[w], (uint)intent[w]), u, gid), w);
-        return;
+        return pc_out(pc_age(pc_retag_motion(src[w], (uint)intent[w]), u, gid), w);
     }
 
     const uint ic = (uint)intent[ci];
@@ -1849,8 +1855,7 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
         const uint2 gidD = uint2((uint)((int)gid.x + off), gid.y);
         uint wv = 0u;
         if (pc_winner(src, intent, u, gidD, di, wv) && wv == ci) {
-            pc_emit(dst, tdst, tsrc, ci, gr_void_cell(), ci);   // MANUFACTURED void: nothing to age.
-            return;
+            return pc_out(gr_void_cell(), ci);   // MANUFACTURED void: nothing to age.
         }
         // Lost. Fall through to the stay path.
     } else if (ic != (uint)GR_I_NONE) {
@@ -1866,11 +1871,10 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
             if (row >= 0 && (uint)gReactions[row].newMover != (uint)GR_KEEP) {
                 // AUTHORED. gr_with_mat zeroes regB, so the product is newborn
                 // and must NOT also be aged this step.
-                pc_emit(dst, tdst, tsrc, ci, gr_with_mat(self, (uint)gReactions[row].newMover), ci);
+                return pc_out(gr_with_mat(self, (uint)gReactions[row].newMover), ci);
             } else {
-                pc_emit(dst, tdst, tsrc, ci, pc_age(self, u, gid), ci);   // GR_KEEP: same matter, ages
+                return pc_out(pc_age(self, u, gid), ci);   // GR_KEEP: same matter, ages
             }
-            return;
         }
 
         // ---- Q2: did MY move succeed? -------------------------------------
@@ -1895,9 +1899,8 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
             // Closed transposition (L5) or a vacate. The swap partner is
             // TRANSPORTED into this cell, so it ages here; manufactured void
             // has no budget to age.
-            if (kind == (uint)GR_K_SWAP) pc_emit(dst, tdst, tsrc, ci, pc_age(src[di], u, gid), di);
-            else                         pc_emit(dst, tdst, tsrc, ci, gr_void_cell(), ci);
-            return;
+            if (kind == (uint)GR_K_SWAP) return pc_out(pc_age(src[di], u, gid), di);
+            else                         return pc_out(gr_void_cell(), ci);
         }
         // Lost. Fall through to the stay path.
     }
@@ -1914,8 +1917,7 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
             // This is also the COPY verb -- a row with newMover GR_KEEP and a
             // newBlocker equal to the mover's own id is how plant grows into
             // water without the engine knowing what a plant is.
-            pc_emit(dst, tdst, tsrc, ci, gr_with_mat(self, (uint)gReactions[row].newBlocker), ci);
-            return;
+            return pc_out(gr_with_mat(self, (uint)gReactions[row].newBlocker), ci);
         }
     }
 
@@ -1952,5 +1954,18 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
     // bit-identical to the pre-medium engine, bytehash included, and it is why
     // the field could not have been a budget counting down.
     self = gr_with_kick(self, 0u);
-    pc_emit(dst, tdst, tsrc, ci, pc_age(self, u, gid), ci);   // TRANSPORTED in place: still ages.
+    return pc_out(pc_age(self, u, gid), ci);   // TRANSPORTED in place: still ages.
+}
+
+kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
+                        device uchar4              *dst     [[buffer(1)]],
+                        device const uchar         *intent  [[buffer(2)]],
+                        constant GRUniforms        &u       [[buffer(3)]],
+                        device atomic_uint         *dbg     [[buffer(4)]],
+                        device const ushort        *tsrc    [[buffer(9)]],
+                        device ushort              *tdst    [[buffer(10)]],
+                        uint2 gid [[thread_position_in_grid]])
+{
+    const PcOut o = pc_commit_decide(src, intent, u, dbg, gid);
+    pc_emit(dst, tdst, src, tsrc, u, gr_index(u, gr_cell(u, gid)), o.cell, o.from);
 }

@@ -25,12 +25,18 @@ struct Thermal {
     /// Verify prints the violation count as THERMAL ... mismatch=N.
     let probe: Bool
 
+    /// GR_SURFACE=0 -- the POSITIVE CONTROL for diffusion's conservation claim
+    /// (Kernels/Thermal.h). Void edges become insulating, so the non-void
+    /// temperature sum must be exactly constant wherever no matter becomes void.
+    let surface: Bool
+
     static let ambient = UInt16(GR_T_AMBIENT_K * GR_T_ONE)
 
     init(ctx: GPUContext,
          env: [String: String] = ProcessInfo.processInfo.environment) throws {
         self.initTemp = try Palette.read(ctx: ctx).initTemp
         self.probe = env["GR_TEMP_PROBE"] == "1"
+        self.surface = env["GR_SURFACE"] != "0"
     }
 
     /// Injective in regA and never equal to ambient, so a cell that wrongly

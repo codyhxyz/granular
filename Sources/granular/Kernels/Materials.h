@@ -1202,27 +1202,47 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //  THE THERMAL TABLE.  One row per material id, sized GR_MAT_MAX. See
 //  GRThermal in the contract header and docs/HEAT.md.
 //
-//  `init` is physical, in kelvin, at the state the material is in. It is the
-//  only column today, and nothing in a kernel reads it yet: the plane is
-//  TRANSPORTED (commit) and AUTHORED (host), and nothing else.
+//  `init` is physical, in kelvin, at the state the material is in.
+//
+//  `conduct` is an ORDINAL fitted to nothing yet: real thermal DIFFUSIVITY in
+//  mm^2/s, times ~50, rounded. The ranking is the claim; the scale is a first
+//  guess, to be fitted against `--scene thermal` (docs/HEAT.md step 5):
+//
+//      material   alpha mm^2/s   k     note
+//      STONE      ~1.2           60    granite/basalt
+//      LAVA       ~0.6           30    melt; poorer than the rock it cools to
+//      SAND       ~0.25          12    dry, grain contacts dominate
+//      ASH        ~0.15           8
+//      WATER       0.14           7    still water; convection is the ladder's job
+//      PLANT      ~0.1            5    green wood
+//      OIL        ~0.08           4
+//      gases      --             16    FIRE/SMOKE/STEAM. Real gas diffusivity is
+//                                      ~20 but a gas cell is sparse and mostly
+//                                      moves; it carries heat by TRANSPORT.
+//      EMPTY      --              2    SURFACE exchange to ambient. Slow on
+//                                      purpose: a lava pool should crust, not flash.
+//
+//  Unused rows conduct nothing: a corrupt id must not become a heat path.
 // ---------------------------------------------------------------------------
-#define GR_TH(k) { GR_T_K(k), {0, 0} }
+#define GR_TH(k, c) { GR_T_K(k), (c), {0} }
 GR_TABLE GRThermal gThermal[GR_MAT_MAX] = {
-    GR_TH(295),    //  0 EMPTY  -- unread: a void output is forced to GR_T_AMBIENT
-    GR_TH(295),    //  1 STONE
-    GR_TH(295),    //  2 SAND
-    GR_TH(295),    //  3 WATER
-    GR_TH(295),    //  4 OIL
-    GR_TH(1450),   //  5 LAVA   -- basaltic melt erupts at ~1400-1500 K
-    GR_TH(1300),   //  6 FIRE   -- a wood/oil diffusion flame, ~1200-1400 K
-    GR_TH(600),    //  7 SMOKE  -- soot-laden gas a short way above a flame
-    GR_TH(373),    //  8 STEAM  -- saturated vapour at one atmosphere
-    GR_TH(295),    //  9 PLANT
-    GR_TH(295),    // 10 ASH
-    GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295),  // 11..16 unused
-    GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295),  // 17..22
-    GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295),  // 23..28
-    GR_TH(295), GR_TH(295), GR_TH(295),                                      // 29..31
+    GR_TH( 295,  2),   //  0 EMPTY  -- T unread (pc_emit forces ambient); k = SURFACE
+    GR_TH( 295, 60),   //  1 STONE
+    GR_TH( 295, 12),   //  2 SAND
+    GR_TH( 295,  7),   //  3 WATER
+    GR_TH( 295,  4),   //  4 OIL
+    GR_TH(1450, 30),   //  5 LAVA   -- basaltic melt erupts at ~1400-1500 K
+    GR_TH(1300, 16),   //  6 FIRE   -- a wood/oil diffusion flame, ~1200-1400 K
+    GR_TH( 600, 16),   //  7 SMOKE  -- soot-laden gas a short way above a flame
+    GR_TH( 373, 16),   //  8 STEAM  -- saturated vapour at one atmosphere
+    GR_TH( 295,  5),   //  9 PLANT
+    GR_TH( 295,  8),   // 10 ASH
+    GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0),   // 11..14 unused
+    GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0),   // 15..18
+    GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0),   // 19..22
+    GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0),   // 23..26
+    GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0),   // 27..30
+    GR_TH(295, 0),                                                // 31
 };
 #undef GR_TH
 

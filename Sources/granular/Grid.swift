@@ -287,7 +287,8 @@ final class Grid {
             coarse:     UInt32(coarse),
             cstride:    UInt32(cstride),
             medium:     (medium ? UInt32(GR_MEDIUM_ON) : 0)
-                      | (instrument ? UInt32(GR_MEDIUM_COUNT) : 0)
+                      | (instrument ? UInt32(GR_MEDIUM_COUNT) : 0),
+            thermal:    thermal.surface ? UInt32(GR_THERMAL_SURFACE) : 0
         )
     }
 }
