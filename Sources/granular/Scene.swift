@@ -501,6 +501,14 @@ enum Scene {
         // drift rather than as a screenful of garbage.
         memcpy(grid.grids[1].contents(), grid.grids[0].contents(), grid.bytes)
 
+        // TEMPERATURE: authored from the finished cells, over the WHOLE
+        // allocation (halo and stride padding included -- commit never writes
+        // them, so they must be right from the start), then copied, for the
+        // same reason as the grid above.
+        grid.thermal.authorAll(cells: grid.cellPointer(0), temps: grid.tempPointer(0),
+                               count: grid.cells)
+        memcpy(grid.temps[1].contents(), grid.temps[0].contents(), grid.cells * 2)
+
         // propose writes every intent byte every step, but the HALO is never
         // dispatched over, so its intent bytes are read by commit and never
         // written. They must be GR_I_NONE forever.

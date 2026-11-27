@@ -425,11 +425,12 @@ fragment float4 render_fragment(GRVaryings in [[stage_in]],
 //  not visible to Swift (Kernels/ is excluded from the Swift target), so the
 //  host asks the GPU for the column instead. Runs exactly once, at startup.
 //
-//  TWO BLOCKS OF GR_MAT_MAX, dispatched as one grid of 2*GR_MAT_MAX threads:
+//  THREE BLOCKS OF GR_MAT_MAX, dispatched as one grid of 3*GR_MAT_MAX threads:
 //
 //      out[i]               = (r, g, b, density)
 //      out[GR_MAT_MAX + i]  = (lifetime, decay product id, emissive,
 //                              has-decay-row)
+//      out[2*GR_MAT_MAX + i] = (init temperature lo byte, hi byte, 0, 0)
 //
 //  The second block exists for the same reason as the first. gr_cell_colour()
 //  now fades a cell toward its decay product, and Measure.raster() has to
@@ -455,8 +456,17 @@ kernel void palette_dump(device uchar4 *out [[buffer(0)]],
                         gMaterials[i].density);
         return;
     }
+    if (i >= 2u * (uint)GR_MAT_MAX) {
+        // THIRD BLOCK: gThermal.init as (lo, hi, 0, 0). The host authors
+        // temperatures (scene generation, the brush) and must not keep a second
+        // copy of the column -- same argument as the two blocks above.
+        const uint t = i - 2u * (uint)GR_MAT_MAX;
+        if (t >= (uint)GR_MAT_MAX) return;
+        const uint v = (uint)gThermal[t].init;
+        out[i] = uchar4((uchar)(v & 0xFFu), (uchar)(v >> 8), 0, 0);
+        return;
+    }
     const uint m = i - (uint)GR_MAT_MAX;
-    if (m >= (uint)GR_MAT_MAX) return;
     const int  row = gr_decay_find(m);
     out[i] = uchar4((uchar)gr_lifetime(m),
                     (uchar)gr_decay_product(m),

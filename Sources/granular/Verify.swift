@@ -103,6 +103,56 @@ enum Verify {
         return s
     }
 
+    /// THE TEMPERATURE PLANE, one line per sample (docs/HEAT.md).
+    ///
+    ///   temphash  position-keyed fingerprint of every interior temperature, so
+    ///             determinism checks cover the plane exactly as bytehash covers
+    ///             the cells.
+    ///   sum       over NON-VOID interior cells, in GR_T_ONE units. Pure
+    ///             transport conserves it except when matter becomes void.
+    ///   void_bad  void cells whose temperature is not ambient. Must be 0 always.
+    ///   mismatch  GR_TEMP_PROBE=1 only: non-void cells with temp !=
+    ///             probeTemp(regA). Must be 0 at every step while the plane is
+    ///             transport-only; it is the per-cell proof that heat moves
+    ///             with matter. "-" when the probe is off.
+    static func thermalLine(of grid: Grid, step: UInt64) -> String {
+        let cells = grid.liveCells()
+        let temps = grid.liveTemps()
+        let n = grid.size, halo = grid.halo, stride = grid.stride
+        let probe = grid.thermal.probe
+        let ambient = Thermal.ambient
+        let lock = NSLock()
+        var hash: UInt64 = 0, sum: UInt64 = 0, voidBad = 0, mismatch = 0
+        var lo = UInt16.max, hi = UInt16.min
+
+        DispatchQueue.concurrentPerform(iterations: n) { iy in
+            var h: UInt64 = 0, sm: UInt64 = 0, vb = 0, mm = 0
+            var l = UInt16.max, u = UInt16.min
+            let rowBase = (iy + halo) * stride + halo
+            let idxBase = UInt64(iy) &* UInt64(n)
+            for ix in 0..<n {
+                let cell = cells[rowBase + ix]
+                let t = temps[rowBase + ix]
+                h = h &+ mix(idxBase &+ UInt64(ix), UInt64(t))
+                if Cell.material(cell) == Int(GR_EMPTY) {
+                    if t != ambient { vb += 1 }
+                    continue
+                }
+                sm &+= UInt64(t)
+                l = min(l, t); u = max(u, t)
+                if probe && t != Thermal.probeTemp(regA: (cell >> 8) & 0xFF) { mm += 1 }
+            }
+            lock.lock()
+            hash = hash &+ h; sum &+= sm; voidBad += vb; mismatch += mm
+            lo = min(lo, l); hi = max(hi, u)
+            lock.unlock()
+        }
+        let k = Double(GR_T_ONE)
+        let range = lo > hi ? "-" : String(format: "%.3f..%.3f", Double(lo) / k, Double(hi) / k)
+        return "THERMAL step=\(step) temphash=0x\(String(hash, radix: 16)) sum=\(sum) "
+            + "range_k=\(range) void_bad=\(voidBad) mismatch=\(probe ? String(mismatch) : "-")"
+    }
+
     /// The border is supposed to be immovable STONE. If a kernel writes into
     /// it, interior counts alone would not notice, so check it explicitly.
     private static func haloIsStone(_ grid: Grid) -> Bool {

@@ -13,15 +13,19 @@ struct PassSpec {
     let swapAfter: Bool
     /// Swap the medium's ping-pong pair after this pass completes.
     let swapFieldAfter: Bool
+    /// Swap the temperature plane's ping-pong pair after this pass completes.
+    /// Every pass that WRITES buffer 10 must set this, and only those.
+    let swapTempAfter: Bool
 
     init(function: String, threads: @escaping (Int) -> MTLSize,
          defaultThreadgroup: (w: Int, h: Int),
-         swapAfter: Bool, swapFieldAfter: Bool = false) {
+         swapAfter: Bool, swapFieldAfter: Bool = false, swapTempAfter: Bool = false) {
         self.function = function
         self.threads = threads
         self.defaultThreadgroup = defaultThreadgroup
         self.swapAfter = swapAfter
         self.swapFieldAfter = swapFieldAfter
+        self.swapTempAfter = swapTempAfter
     }
 }
 
@@ -124,7 +128,8 @@ enum Scheme: String, CaseIterable {
                 PassSpec(function: "propose_step", threads: perCell,
                          defaultThreadgroup: (32, 16), swapAfter: false),
                 PassSpec(function: "commit_step", threads: perCell,
-                         defaultThreadgroup: (32, 8), swapAfter: true),
+                         defaultThreadgroup: (32, 8), swapAfter: true,
+                         swapTempAfter: true),
                 PassSpec(function: "field_reduce", threads: perField,
                          defaultThreadgroup: (32, 8), swapAfter: false),
                 PassSpec(function: "field_advance", threads: perField,

@@ -50,7 +50,8 @@ enum VerifyMode {
         // Point the PNG writer's palette at the real property table, so a dump
         // and the window can never disagree about a colour. See Palette.swift.
         Palette.install(ctx: ctx)
-        let grid = try Grid(device: ctx.device, size: opts.size, halo: opts.halo)
+        let grid = try Grid(device: ctx.device, size: opts.size, halo: opts.halo,
+                            thermal: try Thermal(ctx: ctx))
         Scene.generate(into: grid, seed: opts.seed, kind: opts.scene)
 
         Scheme.warnIfUnsupported(opts.scheme)
@@ -76,6 +77,7 @@ enum VerifyMode {
 
         let first = Verify.stats(of: grid)
         print(first.line(step: sim.step))
+        print(Verify.thermalLine(of: grid, step: sim.step))
         for l in probe.observe(grid: grid, stats: first, step: sim.step) { print(l) }
         maybeDumpPNG(probe: probe, grid: grid, cfg: cfg, step: sim.step, force: false)
 
@@ -87,6 +89,7 @@ enum VerifyMode {
             remaining -= n
             last = Verify.stats(of: grid)
             print(last.line(step: sim.step))
+            print(Verify.thermalLine(of: grid, step: sim.step))
             for l in probe.observe(grid: grid, stats: last, step: sim.step) { print(l) }
             maybeDumpPNG(probe: probe, grid: grid, cfg: cfg, step: sim.step, force: false)
         }

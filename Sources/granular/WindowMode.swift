@@ -37,7 +37,8 @@ final class WindowMode {
         app.setActivationPolicy(.regular)
 
         let ctx = try GPUContext()
-        let grid = try Grid(device: ctx.device, size: opts.size, halo: opts.halo)
+        let grid = try Grid(device: ctx.device, size: opts.size, halo: opts.halo,
+                            thermal: try Thermal(ctx: ctx))
         Scene.generate(into: grid, seed: opts.seed, kind: opts.scene)
         Scheme.warnIfUnsupported(opts.scheme)
         let sim = try Simulator(ctx: ctx, grid: grid, opts: opts)
@@ -315,8 +316,7 @@ private final class Renderer: NSObject, MTKViewDelegate {
             controls.strokeLastCell = nil
             return
         }
-        let world = World(cells: grid.cellPointer(grid.current),
-                          stride: grid.stride, halo: grid.halo, size: grid.size)
+        let world = grid.world()
         controls.brush.stroke(into: world, from: controls.strokeLastCell,
                               to: c, erase: erasing)
         controls.strokeLastCell = c

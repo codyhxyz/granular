@@ -20,6 +20,11 @@ struct World {
     let halo: Int
     /// Interior edge length. Interior coordinates are [0, size).
     let size: Int
+    /// The live temperature plane, same indexing as `cells` (docs/HEAT.md).
+    let temps: UnsafeMutablePointer<UInt16>
+    /// The one authoring rule (Thermal.author). A closure, not the Thermal
+    /// type, so this file still compiles standalone for camera_selftest.
+    let authorTemp: (UInt32) -> UInt16
 }
 
 /// Brush state, and the one function in the project that AUTHORS matter.
@@ -122,7 +127,9 @@ struct Brush {
             for x in x0...x1 {
                 let dx = Double(x - icx)
                 if dx * dx + dy2 > rr2 { continue }
-                w.cells[rowBase + x] = packedCell(m)
+                let cell = packedCell(m)
+                w.cells[rowBase + x] = cell
+                w.temps[rowBase + x] = w.authorTemp(cell)
                 written += 1
             }
         }

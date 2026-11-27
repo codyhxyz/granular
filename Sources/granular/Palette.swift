@@ -44,28 +44,30 @@ enum Palette {
     /// to delete.
     static func read(ctx: GPUContext) throws -> (rgb: [(UInt8, UInt8, UInt8)],
                                                  decay: [(lifetime: Int, product: Int)],
-                                                 emissive: [Bool]) {
+                                                 emissive: [Bool],
+                                                 initTemp: [UInt16]) {
         let n = Int(GR_MAT_MAX)
         let pso = try ctx.device.makeComputePipelineState(function: ctx.function("palette_dump"))
-        guard let buf = ctx.device.makeBuffer(length: n * 2 * 4, options: .storageModeShared),
+        guard let buf = ctx.device.makeBuffer(length: n * 3 * 4, options: .storageModeShared),
               let cb = ctx.queue.makeCommandBuffer(),
               let enc = cb.makeComputeCommandEncoder() else {
             throw GRError("could not dispatch palette_dump")
         }
         enc.setComputePipelineState(pso)
         enc.setBuffer(buf, offset: 0, index: 0)
-        enc.dispatchThreads(MTLSize(width: n * 2, height: 1, depth: 1),
+        enc.dispatchThreads(MTLSize(width: n * 3, height: 1, depth: 1),
                             threadsPerThreadgroup: MTLSize(
-                                width: min(n * 2, pso.maxTotalThreadsPerThreadgroup),
+                                width: min(n * 3, pso.maxTotalThreadsPerThreadgroup),
                                 height: 1, depth: 1))
         enc.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
 
-        let p = buf.contents().bindMemory(to: UInt8.self, capacity: n * 2 * 4)
+        let p = buf.contents().bindMemory(to: UInt8.self, capacity: n * 3 * 4)
         var rgb: [(UInt8, UInt8, UInt8)] = []
         var decay: [(lifetime: Int, product: Int)] = []
         var emissive: [Bool] = []
+        var initTemp: [UInt16] = []
         rgb.reserveCapacity(n)
         decay.reserveCapacity(n)
         emissive.reserveCapacity(n)
@@ -81,8 +83,10 @@ enum Palette {
             // shader draws, so it needs to be told which rows glow rather than
             // keeping a second list that drifts.
             emissive.append(p[o + 2] != 0)
+            let t = (2 * n + i) * 4
+            initTemp.append(UInt16(p[t]) | (UInt16(p[t + 1]) << 8))
         }
-        return (rgb, decay, emissive)
+        return (rgb, decay, emissive, initTemp)
     }
 
     /// Point `Measure.palette`, `Measure.decay` and `Measure.emissive` at the

@@ -57,7 +57,8 @@ enum PaintTest {
 
     static func run(opts: Options) throws {
         let ctx = try GPUContext()
-        let grid = try Grid(device: ctx.device, size: opts.size, halo: opts.halo)
+        let grid = try Grid(device: ctx.device, size: opts.size, halo: opts.halo,
+                            thermal: try Thermal(ctx: ctx))
         Scene.generate(into: grid, seed: opts.seed, kind: opts.scene)
         let sim = try Simulator(ctx: ctx, grid: grid, opts: opts)
 
@@ -70,8 +71,7 @@ enum PaintTest {
         // uses. In window mode this is legal only between a completed command
         // buffer and the next encode; here nothing is in flight at all.
         func world() -> World {
-            World(cells: grid.cellPointer(grid.current),
-                  stride: grid.stride, halo: grid.halo, size: grid.size)
+            grid.world()
         }
 
         // -- 1. cell format ---------------------------------------------------
@@ -195,12 +195,12 @@ enum PaintTest {
         // require that the fire is still alive several steps later and that it
         // has produced smoke. Under a count-DOWN budget with regB = 0 the flame
         // would be dead on step 1 and smoke would never appear.
-        let g2 = try Grid(device: ctx.device, size: opts.size, halo: opts.halo)
+        let g2 = try Grid(device: ctx.device, size: opts.size, halo: opts.halo,
+                            thermal: try Thermal(ctx: ctx))
         Scene.generate(into: g2, seed: opts.seed, kind: .standard)
         let sim2 = try Simulator(ctx: ctx, grid: g2, opts: opts)
         func w2() -> World {
-            World(cells: g2.cellPointer(g2.current),
-                  stride: g2.stride, halo: g2.halo, size: g2.size)
+            g2.world()
         }
         // Wipe a pocket, fill it with oil, and light it in the middle.
         var b2 = Brush(seed: opts.seed &+ 1)

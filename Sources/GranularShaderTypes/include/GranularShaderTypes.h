@@ -16,11 +16,13 @@
     #define GR_UINT uint
     #define GR_U8   uchar
     #define GR_I16  short
+    #define GR_U16  ushort
 #else
     #include <stdint.h>
     #define GR_UINT uint32_t
     #define GR_U8   uint8_t
     #define GR_I16  int16_t
+    #define GR_U16  uint16_t
 #endif
 
 // ===========================================================================
@@ -403,6 +405,41 @@ typedef struct {
     /// column, take a byte from here; when you run out, add four more.
     GR_U8 _pad[1];
 } GRMaterial;
+
+// ---------------------------------------------------------------------------
+//  TEMPERATURE -- A SECOND PLANE, NOT A FIFTH BYTE  (docs/HEAT.md)
+// ---------------------------------------------------------------------------
+//
+//  One GR_U16 per cell in its own ping-pong pair of buffers, bound at indices
+//  9 (src) and 10 (dst) on every dispatch. The 32-bit cell is untouched: every
+//  existing conservation lemma, hash and texture view is textually unchanged.
+//
+//  UNITS: 1/GR_T_ONE kelvin, unsigned, so 0 .. 8191.875 K. Integer only, for the
+//  same reason the field is: no float may enter a kernel (determinism).
+//  16 bits rather than 8 because DIFFUSION needs sub-degree headroom: at 8 bits
+//  a neighbour difference below one unit truncates to zero and every gradient
+//  stalls. Thresholds and the colour ramp alone would be happy with 8.
+//
+//  TRANSPORT RULE (commit_step): a cell's temperature is read from the SAME
+//  source index its cell is, so heat travels with matter for free. An output
+//  cell whose material is VOID gets GR_T_AMBIENT regardless of source: the
+//  void is vacuum, holds no heat, and conducts none.
+#define GR_T_ONE       8
+#define GR_T_K(k)      ((GR_U16)((k) * GR_T_ONE))
+/// Plain integer so Swift imports it (Swift drops macros containing casts).
+#define GR_T_AMBIENT_K 295
+#define GR_T_AMBIENT   GR_T_K(GR_T_AMBIENT_K)
+
+/// Per-material thermal columns, in a table of their own (gThermal in
+/// Kernels/Materials.h) rather than appended to GRMaterial: GRMaterial rows
+/// are positional initialisers, and a new trailing column would silently
+/// zero-fill on every existing row -- i.e. author everything at 0 K.
+typedef struct {
+    /// Temperature a cell of this material is AUTHORED at (scene generation,
+    /// the brush). Never read by a kernel: authoring is host code (PRINCIPLES 7).
+    GR_U16 init;
+    GR_U8 _pad[2];
+} GRThermal;
 
 // Tag classes. Keep this list short -- PRINCIPLES §8 budgets design attention
 // on the ~10 tags, not the ~20 materials.

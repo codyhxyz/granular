@@ -1199,6 +1199,34 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 };
 
 // ---------------------------------------------------------------------------
+//  THE THERMAL TABLE.  One row per material id, sized GR_MAT_MAX. See
+//  GRThermal in the contract header and docs/HEAT.md.
+//
+//  `init` is physical, in kelvin, at the state the material is in. It is the
+//  only column today, and nothing in a kernel reads it yet: the plane is
+//  TRANSPORTED (commit) and AUTHORED (host), and nothing else.
+// ---------------------------------------------------------------------------
+#define GR_TH(k) { GR_T_K(k), {0, 0} }
+GR_TABLE GRThermal gThermal[GR_MAT_MAX] = {
+    GR_TH(295),    //  0 EMPTY  -- unread: a void output is forced to GR_T_AMBIENT
+    GR_TH(295),    //  1 STONE
+    GR_TH(295),    //  2 SAND
+    GR_TH(295),    //  3 WATER
+    GR_TH(295),    //  4 OIL
+    GR_TH(1450),   //  5 LAVA   -- basaltic melt erupts at ~1400-1500 K
+    GR_TH(1300),   //  6 FIRE   -- a wood/oil diffusion flame, ~1200-1400 K
+    GR_TH(600),    //  7 SMOKE  -- soot-laden gas a short way above a flame
+    GR_TH(373),    //  8 STEAM  -- saturated vapour at one atmosphere
+    GR_TH(295),    //  9 PLANT
+    GR_TH(295),    // 10 ASH
+    GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295),  // 11..16 unused
+    GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295),  // 17..22
+    GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295), GR_TH(295),  // 23..28
+    GR_TH(295), GR_TH(295), GR_TH(295),                                      // 29..31
+};
+#undef GR_TH
+
+// ---------------------------------------------------------------------------
 //  THE REACTION TABLE.  FIRST MATCH WINS, IN TABLE ORDER.
 //
 //  Column order is fixed by GRReaction in the frozen contract header:

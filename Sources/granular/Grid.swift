@@ -74,12 +74,23 @@ final class Grid {
 
     private(set) var fieldCurrent: Int = 0
 
+    // ---- TEMPERATURE (docs/HEAT.md) ---------------------------------------
+    /// temps[0] and temps[1] ping-pong, one UInt16 per cell (GR_T_ONE per K),
+    /// same geometry and stride as the grid. Indexed by `tempCurrent`, NOT by
+    /// `current`: the commit pass swaps both, but the plane has writers of its
+    /// own (diffusion) that the cell grid does not.
+    private(set) var temps: [MTLBuffer]
+    private(set) var tempCurrent: Int = 0
+    /// How temperatures are authored. Owned here so every writer of this grid
+    /// -- scene generation, the brush -- uses the one rule.
+    let thermal: Thermal
+
     private(set) var current: Int = 0
 
     var src: MTLBuffer { grids[current] }
     var srcTexture: MTLTexture { gridTextures[current] }
 
-    init(device: MTLDevice, size: Int, halo: Int) throws {
+    init(device: MTLDevice, size: Int, halo: Int, thermal: Thermal) throws {
         let w = size + 2 * halo
         let h = size + 2 * halo
 
@@ -174,6 +185,10 @@ final class Grid {
         self.fieldSrc = fs
         self.fieldBias = fbi
 
+        self.temps = [try makeBuffer("temp.A", rowStride * h * 2),
+                      try makeBuffer("temp.B", rowStride * h * 2)]
+        self.thermal = thermal
+
         self.grids = [a, b]
         self.intent = intentBuf
         self.debug = dbg
@@ -189,6 +204,20 @@ final class Grid {
 
     func swap() { current ^= 1 }
     func swapField() { fieldCurrent ^= 1 }
+    func swapTemp() { tempCurrent ^= 1 }
+
+    func tempPointer(_ i: Int) -> UnsafeMutablePointer<UInt16> {
+        temps[i].contents().bindMemory(to: UInt16.self, capacity: cells)
+    }
+    /// Zero-copy CPU view of the live temperature plane.
+    func liveTemps() -> UnsafePointer<UInt16> { UnsafePointer(tempPointer(tempCurrent)) }
+
+    /// A brush-writable view of the live world, cells and temperatures together.
+    func world() -> World {
+        let th = thermal
+        return World(cells: cellPointer(current), stride: stride, halo: halo, size: size,
+                     temps: tempPointer(tempCurrent), authorTemp: { th.author($0) })
+    }
 
     var field: MTLBuffer { fields[fieldCurrent] }
 

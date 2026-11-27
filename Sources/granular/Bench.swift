@@ -56,7 +56,8 @@ enum Bench {
 
     private static func runOne(ctx: GPUContext, opts: Options,
                                threadgroup: (w: Int, h: Int)?) throws {
-        let grid = try Grid(device: ctx.device, size: opts.size, halo: opts.halo)
+        let grid = try Grid(device: ctx.device, size: opts.size, halo: opts.halo,
+                            thermal: try Thermal(ctx: ctx))
         Scene.generate(into: grid, seed: opts.seed, kind: opts.scene)
 
         let sim = try Simulator(ctx: ctx, grid: grid, opts: opts,

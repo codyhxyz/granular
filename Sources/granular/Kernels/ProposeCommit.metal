@@ -1783,11 +1783,31 @@ inline int pc_blocker_row(device const uchar4 *src,
     return -1;
 }
 
+// ---------------------------------------------------------------------------
+//  pc_emit -- THE ONLY WAY commit_step WRITES. Cell and temperature together.
+//
+//  `from` is the index the output cell's MATTER came from: the winner w, the
+//  swap partner di, or ci itself. The temperature is read from that same index,
+//  so heat is transported by exactly the permutation that transports matter
+//  and needs no conservation argument of its own beyond L1's. A VOID output
+//  (manufactured by a departure, or by a decay to EMPTY inside pc_age) is
+//  forced to GR_T_AMBIENT: the void is vacuum and holds no heat. That rule is
+//  keyed on the OUTPUT material, so no branch above has to remember it.
+// ---------------------------------------------------------------------------
+inline void pc_emit(device uchar4 *dst, device ushort *tdst,
+                    device const ushort *tsrc, uint ci, uchar4 cell, uint from)
+{
+    dst[ci]  = cell;
+    tdst[ci] = gr_is_void(gr_mat(cell)) ? (ushort)GR_T_AMBIENT : tsrc[from];
+}
+
 kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
                         device uchar4              *dst     [[buffer(1)]],
                         device const uchar         *intent  [[buffer(2)]],
                         constant GRUniforms        &u       [[buffer(3)]],
                         device atomic_uint         *dbg     [[buffer(4)]],
+                        device const ushort        *tsrc    [[buffer(9)]],
+                        device ushort              *tdst    [[buffer(10)]],
                         uint2 gid [[thread_position_in_grid]])
 {
     const uint2 c  = gr_cell(u, gid);
@@ -1813,7 +1833,8 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
             atomic_fetch_add_explicit(&dbg[GR_DBG_LIFT_WON], 1u,
                                       memory_order_relaxed);
         }
-        dst[ci] = pc_age(pc_retag_motion(src[w], (uint)intent[w]), u, gid);
+        pc_emit(dst, tdst, tsrc, ci,
+                pc_age(pc_retag_motion(src[w], (uint)intent[w]), u, gid), w);
         return;
     }
 
@@ -1828,7 +1849,7 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
         const uint2 gidD = uint2((uint)((int)gid.x + off), gid.y);
         uint wv = 0u;
         if (pc_winner(src, intent, u, gidD, di, wv) && wv == ci) {
-            dst[ci] = gr_void_cell();   // MANUFACTURED void: nothing to age.
+            pc_emit(dst, tdst, tsrc, ci, gr_void_cell(), ci);   // MANUFACTURED void: nothing to age.
             return;
         }
         // Lost. Fall through to the stay path.
@@ -1845,9 +1866,9 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
             if (row >= 0 && (uint)gReactions[row].newMover != (uint)GR_KEEP) {
                 // AUTHORED. gr_with_mat zeroes regB, so the product is newborn
                 // and must NOT also be aged this step.
-                dst[ci] = gr_with_mat(self, (uint)gReactions[row].newMover);
+                pc_emit(dst, tdst, tsrc, ci, gr_with_mat(self, (uint)gReactions[row].newMover), ci);
             } else {
-                dst[ci] = pc_age(self, u, gid);   // GR_KEEP: same matter, ages
+                pc_emit(dst, tdst, tsrc, ci, pc_age(self, u, gid), ci);   // GR_KEEP: same matter, ages
             }
             return;
         }
@@ -1874,8 +1895,8 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
             // Closed transposition (L5) or a vacate. The swap partner is
             // TRANSPORTED into this cell, so it ages here; manufactured void
             // has no budget to age.
-            dst[ci] = (kind == (uint)GR_K_SWAP) ? pc_age(src[di], u, gid)
-                                                : gr_void_cell();
+            if (kind == (uint)GR_K_SWAP) pc_emit(dst, tdst, tsrc, ci, pc_age(src[di], u, gid), di);
+            else                         pc_emit(dst, tdst, tsrc, ci, gr_void_cell(), ci);
             return;
         }
         // Lost. Fall through to the stay path.
@@ -1893,7 +1914,7 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
             // This is also the COPY verb -- a row with newMover GR_KEEP and a
             // newBlocker equal to the mover's own id is how plant grows into
             // water without the engine knowing what a plant is.
-            dst[ci] = gr_with_mat(self, (uint)gReactions[row].newBlocker);
+            pc_emit(dst, tdst, tsrc, ci, gr_with_mat(self, (uint)gReactions[row].newBlocker), ci);
             return;
         }
     }
@@ -1931,5 +1952,5 @@ kernel void commit_step(device const uchar4        *src     [[buffer(0)]],
     // bit-identical to the pre-medium engine, bytehash included, and it is why
     // the field could not have been a budget counting down.
     self = gr_with_kick(self, 0u);
-    dst[ci] = pc_age(self, u, gid);   // TRANSPORTED in place: still ages.
+    pc_emit(dst, tdst, tsrc, ci, pc_age(self, u, gid), ci);   // TRANSPORTED in place: still ages.
 }

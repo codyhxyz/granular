@@ -85,6 +85,9 @@ final class Simulator {
         enc.setBuffer(grid.fields[1 - grid.fieldCurrent], offset: 0, index: 6)
         enc.setBuffer(grid.fieldSrc,                      offset: 0, index: 7)
         enc.setBuffer(grid.fieldBias,                     offset: 0, index: 8)
+        // TEMPERATURE (docs/HEAT.md). Same contract: bound everywhere.
+        enc.setBuffer(grid.temps[grid.tempCurrent],     offset: 0, index: 9)
+        enc.setBuffer(grid.temps[1 - grid.tempCurrent], offset: 0, index: 10)
 
         enc.setTexture(grid.gridTextures[srcIdx], index: 0)
         enc.setTexture(grid.gridTextures[dstIdx], index: 1)
@@ -106,6 +109,7 @@ final class Simulator {
                 enc.dispatchThreads(pass.threads, threadsPerThreadgroup: pass.threadgroup)
                 if pass.spec.swapAfter { grid.swap() }
                 if pass.spec.swapFieldAfter { grid.swapField() }
+                if pass.spec.swapTempAfter { grid.swapTemp() }
             }
             step &+= 1
         }
@@ -134,6 +138,7 @@ final class Simulator {
                 enc.endEncoding()
                 if pass.spec.swapAfter { grid.swap() }
                 if pass.spec.swapFieldAfter { grid.swapField() }
+                if pass.spec.swapTempAfter { grid.swapTemp() }
             }
             step &+= 1
         }
