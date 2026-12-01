@@ -46,7 +46,7 @@ echo "$c" | grep -q 'total_delta=0 ' && echo "$c" | grep -q 'stray=0' \
 
 d=$("$BIN" --verify --scene default --size 256 --steps 1000 --seed $SEED \
       --verify-every 1 2>&1 | grep '^CONSERVATION')
-echo "$d" | grep -q 'delta\[empty=0 stone=0 sand=0 water=0 oil=0 lava=0 fire=0 smoke=0 steam=0 plant=0 ash=0\]' \
+echo "$d" | grep -q 'delta\[empty=0 stone=0 sand=0 water=0 oil=0 lava=0 fire=0 smoke=0 steam=0 plant=0 ash=0 ice=0 metal=0\]' \
   && note "conservation  default, per-material exact" ok \
   || note "conservation  default, per-material exact" FAIL
 
@@ -94,7 +94,7 @@ strong_fold() {
         }
         END {
             if (lines != need) bad = bad " lines=" lines "(need " need ")"
-            n = split(must == "ALL" ? "empty stone sand water oil lava fire smoke steam plant ash" : must, req, " ")
+            n = split(must == "ALL" ? "empty stone sand water oil lava fire smoke steam plant ash ice metal" : must, req, " ")
             for (j = 1; j <= n; j++) {
                 k = req[j]
                 if (!(k in mn)) { bad = bad " " k "=missing"; continue }

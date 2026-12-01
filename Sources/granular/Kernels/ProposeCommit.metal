@@ -1801,10 +1801,25 @@ inline void pc_emit(device uchar4 *dst, device ushort *tdst,
                     device const uchar4 *src, device const ushort *tsrc,
                     constant GRUniforms &u, uint ci, uchar4 cell, uint from)
 {
-    dst[ci] = cell;
-    if (gr_is_void(gr_mat(cell))) { tdst[ci] = (ushort)GR_T_AMBIENT; return; }
+    const uint m = gr_mat(cell);
+    if (gr_is_void(m)) { dst[ci] = cell; tdst[ci] = (ushort)GR_T_AMBIENT; return; }
     const uint2 g = uint2(from % u.stride - u.halo, from / u.stride - u.halo);
-    tdst[ci] = th_diffused(src, tsrc, u, from, g);
+    uint t = (uint)th_diffused(src, tsrc, u, from, g);
+
+    // A REACTION PRODUCT is born at no less than its own `born` floor. "Made
+    // by a reaction this step" is exactly "material differs from the source's
+    // at time t", so no branch above has to report it. Combustion CREATES heat
+    // here; that is the point, and it is the one place heat is not conserved.
+    if (m != gr_mat(src[from])) t = max(t, (uint)gThermal[m].born);
+
+    // PHASE TRANSITION, on the temperature this cell will hold at t+1. Keeps
+    // T, so diffusion's conservation survives it. One transition per step;
+    // strict compares make 0xFFFF / 0 "never" without a sentinel branch.
+    if      (t > (uint)gThermal[m].high) cell = gr_with_mat(cell, (uint)gThermal[m].highTo);
+    else if (t < (uint)gThermal[m].low)  cell = gr_with_mat(cell, (uint)gThermal[m].lowTo);
+
+    dst[ci]  = cell;
+    tdst[ci] = (ushort)t;
 }
 
 struct PcOut { uchar4 cell; uint from; };

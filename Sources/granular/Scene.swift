@@ -103,6 +103,7 @@ enum SceneKind: String, CaseIterable {
     case oilfire
     case garden
     case burst
+    case thermal
 
     init?(argument: String) {
         switch argument.lowercased() {
@@ -119,6 +120,7 @@ enum SceneKind: String, CaseIterable {
         case "oilfire", "oil-fire", "burn": self = .oilfire
         case "garden", "plant":         self = .garden
         case "burst", "blast", "throw": self = .burst
+        case "thermal", "heat":         self = .thermal
         default: return nil
         }
     }
@@ -228,7 +230,7 @@ extension SceneKind {
             g.basin = (b.x0, b.x1)
             g.orderTopToBottom = [Int(GR_OIL), Int(GR_WATER), Int(GR_SAND)]
             return g
-        case .lavawater, .lavaash, .oilfire, .garden:
+        case .lavawater, .lavaash, .oilfire, .garden, .thermal:
             var g = SceneGeometry(floorY: n - floorH)
             let b = SceneKind.boxInterior(n)
             g.basin = (b.x0, b.x1)
@@ -255,7 +257,7 @@ extension SceneKind {
         case .tank, .tankoil:   return [.level]
         case .vessel:           return [.leak]
         case .layers:           return [.order]
-        case .lavawater, .lavaash, .oilfire, .garden: return [.reaction]
+        case .lavawater, .lavaash, .oilfire, .garden, .thermal: return [.reaction]
         case .burst:            return [.reaction, .throwing]
         }
     }
@@ -492,6 +494,7 @@ enum Scene {
             case .oilfire:   oilfire(c)
             case .garden:    garden(c)
             case .burst:     burst(c)
+            case .thermal:   thermal(c)
             case .standard, .mixed: break
             }
         }
@@ -966,6 +969,71 @@ enum Scene {
         } else {
             c.rect(ix0, oilTop - ig, ix0 + ig, oilTop, GR_FIRE)
         }
+    }
+
+    // -----------------------------------------------------------------------
+    //  thermal -- the first scene with a THERMAL phase boundary (docs/HEAT.md).
+    //
+    //  Two sealed compartments split by a stone divider. Left: a LAVA pool.
+    //  Right: a WATER pool holding a block of ICE authored at 253 K (a freezer).
+    //  A METAL bar runs from the middle of the lava, through the divider, into
+    //  the water. Lava and water never touch, so NO CONTACT ROW CAN FIRE and
+    //  every change of material in this scene is a gThermal transition:
+    //
+    //      heat crosses the bar  -> water at its tip boils     (WATER -> STEAM)
+    //      steam that cools      -> rains back on its timer    (STEAM -> WATER)
+    //      the ice warms         -> melts at its faces         (ICE   -> WATER)
+    //      the water beside it   -> may freeze first           (WATER -> ICE)
+    //      the lava's surface    -> crusts                     (LAVA  -> STONE)
+    //
+    //  WHICH IS WHAT MAKES IT AN INSTRUMENT. With no contact rows the scene has
+    //  exact invariants a per-step fold can hold it to: METAL and EMPTY never
+    //  move; WATER+ICE+STEAM is constant (a transition is 1:1); LAVA+STONE is
+    //  constant. And under GR_SURFACE=0 the temperature sum is exactly constant,
+    //  because a transition keeps T and no reaction authors a `born` product.
+    //  Those are the STRONG checks the symmetric create/destroy hazard of
+    //  TPT_ARCHITECTURE A.1.5 needs, run on a boundary where both directions
+    //  (freeze and melt) are live. scenes-regress.sh holds it to them.
+    // -----------------------------------------------------------------------
+
+    private static func thermal(_ c: Canvas) {
+        let n = c.n
+        c.clearInterior()
+
+        let floorH = SceneKind.floorHeight(n)
+        let floorY = n - floorH
+        c.rect(0, floorY, n, n, GR_STONE)
+
+        let wall = SceneKind.wallThickness(n)
+        let bx0 = n * 8 / 100, bx1 = n * 92 / 100
+        let boxTop = n * 30 / 100
+        c.rect(bx0, boxTop, bx0 + wall, floorY, GR_STONE)
+        c.rect(bx1 - wall, boxTop, bx1, floorY, GR_STONE)
+        c.rect(bx0, boxTop, bx1, boxTop + wall, GR_STONE)
+        let ix0 = bx0 + wall, ix1 = bx1 - wall
+
+        // The divider runs floor to lid: two sealed compartments.
+        let dx0 = n * 42 / 100, dx1 = dx0 + wall
+        c.rect(dx0, boxTop, dx1, floorY, GR_STONE)
+
+        let poolH = (floorY - boxTop) * 45 / 100
+        c.rect(ix0, floorY - poolH, dx0, floorY, GR_LAVA)
+        c.rect(dx1, floorY - poolH, ix1, floorY, GR_WATER)
+
+        // The bar, painted last so it replaces the divider where it crosses:
+        // metal is static and not displaceable, so the seal holds.
+        let barH = max(2, n / 64)
+        let by = floorY - poolH / 2 - barH / 2
+        let barX0 = (ix0 + dx0) / 2
+        let barX1 = dx1 + (ix1 - dx1) / 4
+        c.rect(barX0, by, barX1, by + barH, GR_METAL)
+
+        // The ice: a block at the far end of the water, its top proud of the
+        // surface so one face is exposed to the (ambient) air as well.
+        let iceW = max(4, (ix1 - dx1) / 4)
+        let icx1 = ix1 - (ix1 - dx1) / 10
+        let icy0 = floorY - poolH - iceW / 4
+        c.rect(icx1 - iceW, icy0, icx1, icy0 + iceW, GR_ICE)
     }
 
     // -----------------------------------------------------------------------

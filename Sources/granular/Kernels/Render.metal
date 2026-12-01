@@ -329,11 +329,40 @@ static inline float3 gr_velocity_colour(int vx, int vy, bool solid)
     return mix(ground, dir, t);
 }
 
+// ---------------------------------------------------------------------------
+//  THE HEAT VIEW MODE (docs/HEAT.md). Reads the temperature plane directly.
+//
+//  Above ambient the ramp is a BLACKBODY ORDER -- dark, red, orange, yellow,
+//  white -- on a LOG scale from ambient to 2000 K, because the interesting
+//  structure is a ratio: a 400 K bar tip boiling water and a 1450 K lava pool
+//  have to be distinguishable on the same screen, and on a linear ramp the
+//  first is indistinguishable from the room. Below ambient it is a cold blue,
+//  linear over 60 K, so an ice front and the chilled water beside it read.
+//  The void is drawn as void: it holds no heat (pc_emit pins it to ambient),
+//  and painting it the ambient colour would hide every surface.
+// ---------------------------------------------------------------------------
+static inline float3 gr_heat_colour(uint t8, bool isVoid)
+{
+    if (isVoid) return float3(0.025, 0.025, 0.035);
+    const float k   = float(t8) / float(GR_T_ONE);
+    const float amb = float(GR_T_AMBIENT_K);
+    const float3 room = float3(0.16, 0.16, 0.18);
+    if (k <= amb) {
+        return mix(room, float3(0.30, 0.70, 1.00), saturate((amb - k) / 60.0));
+    }
+    const float h = saturate(log2(k / amb) / log2(2000.0 / amb));
+    if (h < 0.25) return mix(room,                   float3(0.55, 0.05, 0.03), h / 0.25);
+    if (h < 0.50) return mix(float3(0.55, 0.05, 0.03), float3(0.95, 0.35, 0.05), (h - 0.25) / 0.25);
+    if (h < 0.75) return mix(float3(0.95, 0.35, 0.05), float3(1.00, 0.85, 0.25), (h - 0.50) / 0.25);
+    return               mix(float3(1.00, 0.85, 0.25), float3(1.00, 1.00, 0.95), (h - 0.75) / 0.25);
+}
+
 fragment float4 render_fragment(GRVaryings in [[stage_in]],
                                 texture2d<uint, access::read> grid [[texture(0)]],
                                 constant GRUniforms &u [[buffer(3)]],
                                 constant GRCameraBlock &cam [[buffer(4)]],
-                                device const GRField *field [[buffer(5)]])
+                                device const GRField *field [[buffer(5)]],
+                                device const ushort *temp [[buffer(6)]])
 {
     // Anything off the edge of the world. Deliberately darker than EMPTY so the
     // world boundary is legible when zoomed all the way out -- that boundary is
@@ -367,6 +396,10 @@ fragment float4 render_fragment(GRVaryings in [[stage_in]],
             const uint4 raw = grid.read(c);
             const uchar4 b  = uchar4((uchar)raw.x, (uchar)raw.y,
                                      (uchar)raw.z, (uchar)raw.w);
+            if (cam.view > 2.5) {
+                acc += gr_heat_colour((uint)temp[gr_index(u, c)], gr_is_void(gr_mat(b)));
+                continue;
+            }
             if (cam.view > 0.5) {
                 const uint fi = gr_field_of_cell(u, ip);
                 const uint mm = gr_mat(b);

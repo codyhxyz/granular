@@ -54,7 +54,7 @@ BIN=${1:-./.build-scenes/release/granular}
 SIZE=${2:-256}
 STEPS=${3:-300}
 SEED=7
-SCENES="default mixed soup pile tank tankoil vessel layers lavawater lavaash oilfire garden burst"
+SCENES="default mixed soup pile tank tankoil vessel layers lavawater lavaash oilfire garden burst thermal"
 
 if [ ! -x "$BIN" ]; then
     echo "scenes-regress: no binary at $BIN" >&2
@@ -64,15 +64,17 @@ fi
 
 fail=0
 
-# Fingerprint of a run: the final VERIFY line plus the CONSERVATION line.
-# Deliberately NOT the whole stream, so --verify-every can differ.
+# Fingerprint of a run: the final VERIFY and THERMAL lines plus the
+# CONSERVATION line. Deliberately NOT the whole stream, so --verify-every can
+# differ. THERMAL carries temphash, so process / --tg / --halo determinism
+# covers the temperature plane as well as the cells (docs/HEAT.md).
 fingerprint() {
     fp_scene=$1
     shift
     "$BIN" --verify --scheme propose-commit --scene "$fp_scene" \
            --size "$SIZE" --steps "$STEPS" --seed "$SEED" \
            --verify-every "$STEPS" "$@" 2>&1 \
-      | grep -E "^VERIFY step=$STEPS |^CONSERVATION"
+      | grep -E "^VERIFY step=$STEPS |^THERMAL step=$STEPS |^CONSERVATION"
 }
 
 printf '%-10s %-9s %-8s %-8s %-8s %-8s\n' scene conserve process tg32x4 halo32 halo64
@@ -118,6 +120,23 @@ band() {
 
 # Pull `key=value` out of a captured block.
 val() { echo "$1" | grep -oE "$2=[-0-9.]+" | head -1 | cut -d= -f2; }
+
+# A MASS FAMILY: the sum of the named materials' counts on every VERIFY line
+# of a captured stream. Prints the number of DISTINCT sums -- 1 means the family
+# is exactly conserved at every sample. This is the per-material STRONG test
+# for materials that DO react, but only into each other (lava <-> stone, the
+# three phases of water): total_delta cannot see one of them being created
+# while another is destroyed, and this can (TPT_ARCHITECTURE A.1.5).
+family() {
+    echo "$1" | awk -v names="$2" '
+        BEGIN { n = split(names, want, " ") }
+        /^VERIFY step=/ {
+            for (i = 3; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
+            t = 0; for (j = 1; j <= n; j++) t += v[want[j]]
+            seen[t] = 1
+        }
+        END { c = 0; for (k in seen) c++; print c }'
+}
 
 run() {
     r_scene=$1; r_size=$2; r_steps=$3; r_every=$4
@@ -221,41 +240,63 @@ o=$(run layers 256 6000 500)
 band "layers ordered"            "$(val "$o" ordered)"   1 1
 
 # ---- PRD criterion 7: lava + water -> stone + steam ----------------------
-# THIS IS THE ONE THAT ROTTED. Bands are +-25% around the re-measured values
-# (terminal lava 835, steam peak 182 -- re-fitted after interior mobility,
-# PRD_PARITY item 2; they were 815 / 184 before it), plus the two structural
-# facts that must hold whatever the tuning: the quench cycle CLOSES -- every
-# steam cell comes home, so water returns to exactly its starting count -- and
-# the reaction STOPS rather than fizzling on forever.
-echo "[lavawater 256, 12000 steps] PRD 7 -- quench, at the fitting protocol"
-o=$(run lavawater 256 12000 5)
+# RE-FITTED FOR HEAT (docs/HEAT.md step 4), and the reason is a change of
+# mechanism, not of tuning. Before heat, steam came only from the contact row
+# and always condensed on its 96-step timer, so the cycle closed by step 12000
+# with 626..1044 lava left. With heat: the quench stone keeps the lava's
+# temperature, hot rock BOILS water by conduction (WATER > 383 K), steam still
+# over 383 K when its timer runs out re-boils, and lava below 1000 K crusts.
+# Measured at seed 7: steam peaks at 1502 near step 12550, all 1653 lava
+# crusts, and the cycle closes -- water back to exactly 18200, steam 0 -- by
+# step ~28000, because the heat has to leave through the void first.
+#
+# What is asserted is what must hold whatever the tuning: the cycle CLOSES
+# (water delta 0, steam burnout), a sealed box at ambient cannot keep lava
+# molten forever (terminal lava 0), the steam peak is +-25% of the measurement,
+# and two MASS FAMILIES are exact at every sample: lava+stone (lava only ever
+# becomes stone) and water+steam (no ice in this scene).
+echo "[lavawater 256, 32000 steps] PRD 7 -- quench, at the fitting protocol"
+o=$(run lavawater 256 32000 50)
 lv=$(echo "$o" | grep '^TRAJ material=lava')
 st=$(echo "$o" | grep '^TRAJ material=steam')
 wa=$(echo "$o" | grep '^TRAJ material=water')
-band "lavawater terminal lava"   "$(val "$lv" last)"  626 1044
-band "lavawater steam peak"      "$(val "$st" max)"   136 228
+band "lavawater terminal lava"   "$(val "$lv" last)"  0 0
+band "lavawater steam peak"      "$(val "$st" max)"   1125 1880
 band "lavawater steam burnout"   "$(val "$st" burnout)" 1 1
 band "lavawater water delta"     "$(val "$wa" delta)"   0 0
+band "lavawater lava+stone exact"  "$(family "$o" "lava stone")"  1 1
+band "lavawater water+steam exact" "$(family "$o" "water steam")" 1 1
 
 # ---- PRD_PARITY item 3: the melt back-edge -------------------------------
 # `lavaash` exists only to make this row fittable (see the melt pair in
 # Materials.h and the scene's own note). No water, so the quench row cannot
-# fire and the lava count is a pure read of the melt rate: 1653 lava dropped
-# into an 18200-cell ash bed, saturating at 19853 when the bed is gone.
+# fire.
 #
-# THE TWO ENDS ARE BOTH FAILURES AND BOTH ARE ASSERTED. `ash burnout` = 1 says
-# the bed IS eventually consumed, so a melt that fizzles (p=1 does not finish
-# inside 100 s) fails. `lava @1s` bands the other end: at the ignition family's
-# p=64 the whole bed is gone in 1.4 s, which reads as an instant swap and not a
-# front, and it puts 16284 cells on this line against the fitted 4075.
+# RE-STATED FOR HEAT (docs/HEAT.md step 4). The bands used to read the LAVA
+# count, which was a pure read of the melt rate only while lava could not
+# become anything else. Lava now crusts to stone below 1000 K, so the melt rate
+# is read where it is still pure: the ASH consumed, which only the melt row
+# changes. The old lava bands translate exactly (consumed = lava - 1653):
+# @1s 3050..5100 lava is 1397..3447 consumed, and that band is unchanged and
+# still passes (1672 measured). @5s is re-measured: 14348 consumed against the
+# old 6797..12447, +-25% around it -- the melt runs faster because melt-made
+# lava is born at 1450 K and the bed it eats is pre-heated by the lava.
+#
+# THE TWO ENDS ARE BOTH FAILURES AND BOTH ARE ASSERTED. `ash left` banded at
+# <= 1% of the bed says the bed IS consumed (71 of 18200 measured -- burnout=1
+# is no longer a fair ask: a few grains end up walled in by crust, which is
+# the physics). `@1s` bands the other end: at the ignition family's p=64 the
+# whole bed is gone in 1.4 s, which reads as an instant swap and not a front.
+# And lava+stone+ash is EXACT at every sample: ash only becomes lava, lava only
+# becomes stone.
 echo "[lavaash 256, 2500 steps] PRD_PARITY 3 -- lava melts what is soft"
 o=$(run lavaash 256 2500 5)
-la=$(echo "$o" | grep '^TRAJ material=lava')
 as=$(echo "$o" | grep '^TRAJ material=ash')
-band "lavaash lava @1s"          "$(echo "$o" | grep '^VERIFY step=120 ' | grep -oE 'lava=[0-9]+' | cut -d= -f2)"  3050 5100
-band "lavaash lava @5s"          "$(echo "$o" | grep '^VERIFY step=600 ' | grep -oE 'lava=[0-9]+' | cut -d= -f2)"  8450 14100
-band "lavaash terminal lava"     "$(val "$la" last)"      19853 19853
-band "lavaash ash burnout"       "$(val "$as" burnout)"   1 1
+ash_at() { echo "$o" | grep "^VERIFY step=$1 " | grep -oE ' ash=[0-9]+' | cut -d= -f2; }
+band "lavaash ash consumed @1s"  "$((18200 - $(ash_at 120)))"  1397 3447
+band "lavaash ash consumed @5s"  "$((18200 - $(ash_at 600)))"  10761 17935
+band "lavaash ash left"          "$(val "$as" last)"      0 182
+band "lavaash lava+stone+ash exact" "$(family "$o" "lava stone ash")" 1 1
 
 # ---- PRD_PARITY item 3: combustion is no longer a mass sink --------------
 # The single number the item exists to move. Before SMOKE -> ASH, oilfire ran
@@ -342,7 +383,11 @@ o=$(run garden 256 3000 5)
 pl=$(echo "$o" | grep '^TRAJ material=plant')
 fi=$(echo "$o" | grep '^TRAJ material=fire')
 band "garden plant survives"     "$(val "$pl" burnout)" 0 0
-band "garden plant final"        "$(val "$pl" last)"    600 3000
+# Floor RE-FITTED FOR HEAT from 600 to 440 (-25% of the 590 measured): fire is
+# now born at 1300 K and boils some of the water the plant grows into, so
+# less of it regrows. The criterion -- plant grows, plant survives -- is the
+# two bands either side of this one and is unchanged.
+band "garden plant final"        "$(val "$pl" last)"    440 3000
 band "garden fire burnout"       "$(val "$fi" burnout)" 1 1
 # The SECOND scene the connected front has to hold on, and it holds a different
 # fuel: garden burns PLANT, which is static, where oilfire burns OIL, which
@@ -585,6 +630,49 @@ for isc in tank default vessel; do
     o=$(run "$isc" 256 200 200)
     pr=$(echo "$o" | grep '^PRESSURE')
     band "$isc pressure peak_ever"  "$(val "$pr" peak_ever)" 0 0
+done
+
+# ---- HEAT: the thermal phase boundary (docs/HEAT.md step 5) --------------
+# `thermal` has no contact rows that can fire -- lava and water are in sealed
+# compartments -- so every change of material is a gThermal transition, and
+# the scene has EXACT invariants at every step:
+#   metal, empty           never change
+#   water+ice+steam        the three phases of water, 1:1 transitions
+#   lava+stone             lava only ever crusts to stone
+# and, under GR_SURFACE=0, the temperature SUM is exactly constant, because a
+# transition keeps T and no reaction authors a `born` product. Both freeze and
+# melt must actually happen (ice above AND below its start, on the surface-on
+# run), or the boundary is not being exercised and the invariants above are
+# vacuous.
+#
+# The sum check's positive controls (a transition that adds one unit; the
+# `born` floor applied to every cell) need a rebuilt kernel, so they are
+# recorded in docs/HEAT.md rather than run here: 255 and 401 distinct sums in
+# 400 steps, against 1.
+echo "[thermal 256, 3000 steps] HEAT -- phase transitions conserve"
+for surf in 1 0; do
+    o=$(export GR_SURFACE=$surf; run thermal 256 3000 1)
+    ic=$(echo "$o" | grep '^TRAJ material=ice')
+    sm=$(echo "$o" | grep '^TRAJ material=steam')
+    sn=$(echo "$o" | grep '^TRAJ material=stone')
+    band "thermal(s=$surf) metal exact"          "$(family "$o" "metal")"             1 1
+    band "thermal(s=$surf) empty exact"          "$(family "$o" "empty")"             1 1
+    band "thermal(s=$surf) water+ice+steam exact" "$(family "$o" "water ice steam")"  1 1
+    band "thermal(s=$surf) lava+stone exact"     "$(family "$o" "lava stone")"        1 1
+    band "thermal(s=$surf) ice froze"            "$(( $(val "$ic" max) - $(val "$ic" first) ))" 1 100000
+    # MELT is asserted with surface exchange on only. With it off, nothing
+    # warmer than the chilled pool reaches the ice and the count only grows in
+    # 3000 steps (measured: froze +99, never below its start). The counts are
+    # NET, so "melted" means "fell below where it started" -- with the air at
+    # ambient it does (froze +50, then melted to 110 under its start).
+    [ $surf = 1 ] && band "thermal(s=1) ice melted" "$(( $(val "$ic" first) - $(val "$ic" min) ))" 1 100000
+    band "thermal(s=$surf) steam boiled"         "$(val "$sm" max)"                   1 100000
+    band "thermal(s=$surf) lava crusted"         "$(val "$sn" delta)"                 1 100000
+    band "thermal(s=$surf) void_bad"             "$(echo "$o" | grep '^THERMAL' | grep -cv 'void_bad=0 ')" 0 0
+    if [ $surf = 0 ]; then
+        band "thermal(s=0) temperature sum exact" \
+             "$(echo "$o" | grep '^THERMAL' | grep -oE 'sum=[0-9]+' | sort -u | wc -l | tr -d ' ')" 1 1
+    fi
 done
 
 # ---- conservation under the harshest sampling ----------------------------

@@ -356,6 +356,9 @@ private final class Renderer: NSObject, MTKViewDelegate {
         // THE MEDIUM. The fragment shader reads it directly for the pressure
         // view mode -- same unified-memory pages the field advance just wrote.
         enc.setFragmentBuffer(grid.field, offset: 0, index: 5)
+        // THE TEMPERATURE PLANE, for the heat view. The live half of the pair:
+        // commit_step just wrote it, and the swap already happened.
+        enc.setFragmentBuffer(grid.temps[grid.tempCurrent], offset: 0, index: 6)
 
         let block = controls.camera.gpuBlock(cursorCellX: cur?.x ?? 0,
                                              cursorCellY: cur?.y ?? 0,

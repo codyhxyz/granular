@@ -71,8 +71,10 @@
 #define GR_STEAM  8
 #define GR_PLANT  9
 #define GR_ASH    10
+#define GR_ICE    11
+#define GR_METAL  12
 
-#define GR_MAT_COUNT 11
+#define GR_MAT_COUNT 13
 /// Property tables are sized to this and material ids are masked with
 /// GR_MAT_MAX-1 before indexing, so a corrupt byte can never index out of
 /// bounds. Must be a power of two >= GR_MAT_COUNT.
@@ -447,7 +449,24 @@ typedef struct {
     /// every void at GR_T_AMBIENT), so an exposed surface cools toward ambient
     /// and nothing else in the engine has to know.
     GR_U8 conduct;
-    GR_U8 _pad[1];
+    /// PHASE TRANSITIONS, evaluated in commit on the temperature the output
+    /// cell will hold (pc_emit): T > `high` becomes `highTo`, T < `low` becomes
+    /// `lowTo`. STRICT compares, so `high` = 0xFFFF and `low` = 0 are "never"
+    /// with no sentinel branch. A transition keeps T (heat is conserved through
+    /// it) and zeroes regB like every identity change. HYSTERESIS IS THE
+    /// AUTHOR'S JOB: the reverse transition's threshold must leave a gap, or a
+    /// cell sitting on the boundary flips every step.
+    GR_U8 highTo;
+    GR_U8 lowTo;
+    GR_U16 high;
+    GR_U16 low;
+    /// PRODUCT FLOOR. A cell AUTHORED BY A REACTION (contact or decay row --
+    /// its material differs from its source's at time t) is written at
+    /// max(T, born). This is where combustion's heat comes from: fire made from
+    /// 295 K oil is 1300 K fire. 0 = the product keeps its reactant's T
+    /// (water condensed from steam does not warm up). Never applied to a phase
+    /// transition, which must conserve.
+    GR_U16 born;
 } GRThermal;
 
 #define GR_T_FLUX_SHIFT 10

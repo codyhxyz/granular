@@ -313,7 +313,7 @@ enum Cell {
     static let names: [String] = [
         "empty", "stone", "sand", "water", "oil",
         "lava", "fire", "smoke", "steam", "plant",
-        "ash",
+        "ash", "ice", "metal",
     ]
 
     static func name(_ id: Int) -> String {

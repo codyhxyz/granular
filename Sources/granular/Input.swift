@@ -46,8 +46,8 @@ final class Controls {
     /// the window's render path and a mode that only one of them has makes
     /// that check a lie.
     var viewMode: Int = 0
-    static let viewModeCount = 3
-    static let viewModeNames = ["material", "pressure", "velocity"]
+    static let viewModeCount = 4
+    static let viewModeNames = ["material", "pressure", "velocity", "heat"]
 
     /// Set whenever something the HUD displays changed.
     var hudDirty = true

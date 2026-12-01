@@ -1172,11 +1172,36 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
           0 /* emissive: 0 -- ash is the COLD residue of a fire, not the fire. */,
           0 /* wander: 0 -- a faller. Same structural reason as SAND. */ },
 
-//  ---- 11..31  UNUSED. Inert, non-void, non-displaceable, untagged, and
+//  ---- 11  ICE -- water's solid phase. The first material that exists only
+//  because of temperature: nothing in the reaction table names it, and it
+//  comes and goes purely through gThermal's transition columns (WATER below
+//  271 K, back to WATER above 275 K). Static, like STONE: a solid is a solid,
+//  and an ice block that slumped like sand would be wrong in a way nothing
+//  later could repair. Not displaceable, so a frozen pond is a lid.
+    {  10 /* rank -- unread, static ladder */, GR_LADDER_STATIC, 0, 0, 0,
+          0 /* ratio: never */,   0 /* ratio: never */, 0,
+        176, 214, 236,
+          2 /* travel: unread -- static ladder, never enters the scan */,
+          0 /* interiorMobile: unread -- static ladder, never a mover */,
+          0 /* emissive: 0 */,
+          0 /* wander: 0 -- unread. Static ladder, never a mover. */ },
+
+//  ---- 12  METAL -- the conductor. Inert in every other column on purpose:
+//  its whole job is to be the highest `conduct` in gThermal, so a bar dipped
+//  in lava carries a front you can watch (docs/HEAT.md, --scene thermal).
+//  On no reaction row, and no transition: it does not melt. A metal that
+//  became lava would make every vessel built of it a leak at 1450 K.
+    {  10 /* rank -- unread, static ladder */, GR_LADDER_STATIC, 0, 0, 0,
+          0 /* ratio: never */,   0 /* ratio: never */, 0,
+        132, 142, 156,
+          2 /* travel: unread -- static ladder, never enters the scan */,
+          0 /* interiorMobile: unread -- static ladder, never a mover */,
+          0 /* emissive: 0 -- the heat view shows its temperature */,
+          0 /* wander: 0 -- unread. Static ladder, never a mover. */ },
+
+//  ---- 13..31  UNUSED. Inert, non-void, non-displaceable, untagged, and
 //  ---- magenta so a corrupt material byte is instantly visible on screen.
 //  ---- gr_mat() masks a corrupt byte into this range; it must land here.
-    {  10 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0, 0 },
-    {  10 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0, 0 },
     {  10 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0, 0 },
     {  10 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0, 0 },
     {  10 /* rank */, GR_LADDER_STATIC, 0, 0, 0, 0 /* ratio */, 0 /* ratio */, 0, 255, 0, 255, 2, 0, 0 },
@@ -1223,28 +1248,72 @@ GR_TABLE GRMaterial gMaterials[GR_MAT_MAX] = {
 //                                      purpose: a lava pool should crust, not flash.
 //
 //  Unused rows conduct nothing: a corrupt id must not become a heat path.
+//      ICE        ~1.1           55
+//      METAL      23 (iron)     200    off the scale; capped below the stability
+//                                      bound. Its RANK is the point.
+//
+//  TRANSITIONS (high/low -> product), each with a hysteresis gap so no cell
+//  sits on a threshold and flips every step:
+//
+//      WATER  < 271 K -> ICE      ICE   > 275 K -> WATER   (gap 4 K round 273)
+//      WATER  > 383 K -> STEAM    STEAM decays to WATER on its timer (the
+//                                 existing row). Steam that is STILL over 383 K
+//                                 when it decays re-boils at once, so hot steam
+//                                 stays steam and only cooled steam rains. The
+//                                 10 K over the real 373 K is the gap: contact-
+//                                 made steam is born at 373 and must condense.
+//      LAVA   < 1000 K -> STONE   a basaltic solidus is ~1270 K; the gap below it
+//                                 stands in for the latent heat this model does
+//                                 not have (below), without which a cell crusts
+//                                 the moment it touches cold rock and a lava pool
+//                                 on an ash bed walls itself off (measured: at
+//                                 1100 K, 16361 of 18200 ash never melts). STONE has
+//                                 no reverse: a lava pool must not melt the
+//                                 vessel it sits in.
+//
+//  NO LATENT HEAT, deliberately, like heat capacity (docs/HEAT.md): a
+//  transition keeps T, so T alone stays the conserved quantity and the
+//  GR_SURFACE=0 sum check keeps working through a phase change. The visible
+//  cost is that ice melts as fast as it warms.
+//
+//  `born` is the reaction-product floor (GRThermal). Non-zero only on the
+//  products whose formation releases heat: FIRE, SMOKE, STEAM, and LAVA (melt
+//  of ash). Each is its own `init`.
 // ---------------------------------------------------------------------------
-#define GR_TH(k, c) { GR_T_K(k), (c), {0} }
+#define GR_TH(k, c, hiK, hiTo, loK, loTo, bornK) \
+    { GR_T_K(k), (c), (hiTo), (loTo), (GR_U16)(hiK), (GR_U16)(loK), (GR_U16)(bornK) }
+/// Readability for the threshold columns: a kelvin value, or "never".
+#define K_(k)     GR_T_K(k)
+#define NO_HI     0xFFFF
+#define NO_LO     0
+#define NONE_     GR_KEEP
 GR_TABLE GRThermal gThermal[GR_MAT_MAX] = {
-    GR_TH( 295,  2),   //  0 EMPTY  -- T unread (pc_emit forces ambient); k = SURFACE
-    GR_TH( 295, 60),   //  1 STONE
-    GR_TH( 295, 12),   //  2 SAND
-    GR_TH( 295,  7),   //  3 WATER
-    GR_TH( 295,  4),   //  4 OIL
-    GR_TH(1450, 30),   //  5 LAVA   -- basaltic melt erupts at ~1400-1500 K
-    GR_TH(1300, 16),   //  6 FIRE   -- a wood/oil diffusion flame, ~1200-1400 K
-    GR_TH( 600, 16),   //  7 SMOKE  -- soot-laden gas a short way above a flame
-    GR_TH( 373, 16),   //  8 STEAM  -- saturated vapour at one atmosphere
-    GR_TH( 295,  5),   //  9 PLANT
-    GR_TH( 295,  8),   // 10 ASH
-    GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0),   // 11..14 unused
-    GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0),   // 15..18
-    GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0),   // 19..22
-    GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0),   // 23..26
-    GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0), GR_TH(295, 0),   // 27..30
-    GR_TH(295, 0),                                                // 31
+    //       init  k    high          ->       low          ->       born
+    GR_TH( 295,  2,   NO_HI,     NONE_,    NO_LO,    NONE_,    0        ),  //  0 EMPTY  -- T unread; k = SURFACE
+    GR_TH( 295, 60,   NO_HI,     NONE_,    NO_LO,    NONE_,    0        ),  //  1 STONE  -- never melts: walls stay walls
+    GR_TH( 295, 12,   NO_HI,     NONE_,    NO_LO,    NONE_,    0        ),  //  2 SAND
+    GR_TH( 295,  7,   K_(383),   GR_STEAM, K_(271),  GR_ICE,   0        ),  //  3 WATER
+    GR_TH( 295,  4,   NO_HI,     NONE_,    NO_LO,    NONE_,    0        ),  //  4 OIL
+    GR_TH(1450, 30,   NO_HI,     NONE_,    K_(1000), GR_STONE, K_(1450) ),  //  5 LAVA
+    GR_TH(1300, 16,   NO_HI,     NONE_,    NO_LO,    NONE_,    K_(1300) ),  //  6 FIRE
+    GR_TH( 600, 16,   NO_HI,     NONE_,    NO_LO,    NONE_,    K_(600)  ),  //  7 SMOKE
+    GR_TH( 373, 16,   NO_HI,     NONE_,    NO_LO,    NONE_,    K_(373)  ),  //  8 STEAM
+    GR_TH( 295,  5,   NO_HI,     NONE_,    NO_LO,    NONE_,    0        ),  //  9 PLANT
+    GR_TH( 295,  8,   NO_HI,     NONE_,    NO_LO,    NONE_,    0        ),  // 10 ASH
+    GR_TH( 253, 55,   K_(275),   GR_WATER, NO_LO,    NONE_,    0        ),  // 11 ICE
+    GR_TH( 295,200,   NO_HI,     NONE_,    NO_LO,    NONE_,    0        ),  // 12 METAL
+#define GR_TH_UNUSED GR_TH(295, 0, NO_HI, NONE_, NO_LO, NONE_, 0)
+    GR_TH_UNUSED, GR_TH_UNUSED, GR_TH_UNUSED, GR_TH_UNUSED, GR_TH_UNUSED,   // 13..17
+    GR_TH_UNUSED, GR_TH_UNUSED, GR_TH_UNUSED, GR_TH_UNUSED, GR_TH_UNUSED,   // 18..22
+    GR_TH_UNUSED, GR_TH_UNUSED, GR_TH_UNUSED, GR_TH_UNUSED, GR_TH_UNUSED,   // 23..27
+    GR_TH_UNUSED, GR_TH_UNUSED, GR_TH_UNUSED, GR_TH_UNUSED,                 // 28..31
+#undef GR_TH_UNUSED
 };
 #undef GR_TH
+#undef K_
+#undef NO_HI
+#undef NO_LO
+#undef NONE_
 
 // ---------------------------------------------------------------------------
 //  THE REACTION TABLE.  FIRST MATCH WINS, IN TABLE ORDER.

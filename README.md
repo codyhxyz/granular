@@ -57,8 +57,12 @@ GPU-native falling sand — Metal compute, Apple Silicon, unified memory.
   gather-only, no atomics, no floats) couples out as a ladder bias — a
   pressure burst can throw matter into the air, capped by a per-cell kick
   budget so a thrown grain lands and comes to rest.
-- Three render view modes — material, pressure, velocity — selectable at
-  runtime.
+- Per-cell temperature (a 16-bit plane beside the cells): heat travels with
+  matter, conducts between neighbours with exact conservation, and drives
+  phase changes — water freezes and boils, ice melts, lava crusts to stone —
+  while combustion products are born hot. See `docs/HEAT.md`.
+- Four render view modes — material, pressure, velocity, heat — selectable
+  at runtime.
 - Headless `--bench` / `--verify` / `--paint-test` modes. Every performance
   and correctness claim in this document comes from one of these, never
   from watching the window.
@@ -108,7 +112,7 @@ Window mode only:
 | `[` / `]` | Shrink / grow brush radius |
 | `0`–`9` | Select material by id |
 | `-` / `=` | Cycle to the previous / next material |
-| `v` | Cycle view mode: material → pressure → velocity |
+| `v` | Cycle view mode: material → pressure → velocity → heat |
 | Space | Pause / resume |
 | `.` | Single-step (pauses first) |
 
@@ -130,6 +134,7 @@ Window mode only:
 | `oilfire` | Burning oil pool — fire front, gas plume, and pressure-burst scenes |
 | `garden` | Burning plant bed — combustion and smoke plume |
 | `burst` | Flat sand bed with a burning column beneath it — the pressure-burst throw scene |
+| `thermal` | Lava and water compartments joined by a metal bar, ice in the water — every material change is a phase transition |
 
 ## Screenshots
 

@@ -1,6 +1,6 @@
 # HEAT — per-cell temperature, and the format change it needed
 
-Status: **steps 1–3 shipped on branch `heat`; steps 4–5 open.** Every number below was
+Status: **steps 1–5 shipped on branch `heat`.** Every number below was
 measured by an interleaved A/B against the previous step's binary in the same session.
 That was a requirement, not a choice: the machine was under GPU contention from other
 apps throughout (`default` ran at 357 steps/s against a documented 721), so absolute
@@ -30,11 +30,14 @@ Read with: `TPT_ARCHITECTURE.md` addendum A.1 (why per-cell heat, and the hazard
 | 1 | `GR_MAT_MAX` 16 → 32, static_asserts on both masks | cells bit-identical, 8 scenes × 600 steps | soup 0.998×, default 0.998× |
 | 2 | temperature plane (uint16, 1/8 K), transported by commit | per-cell transport proof, below | soup 0.998×, default 1.040×, tank 1.046× |
 | 3 | diffusion, fused into commit | exact conservation, below | soup 1.090×, default 1.038×, tank 1.011× over step 2 |
+| 4 | transitions + reaction-product floor, in `pc_emit` | exact sum *through* phase changes; mass families | commit pass 0.94–1.03× over step 3 on default/tank (4 interleaved medians): below the noise floor; soup not comparable (its lava now crusts) |
+| 5 | ICE, METAL, `--scene thermal`, heat view (`v`) | scenes-regress `thermal` section | — (content) |
 
-The cell grid is **bit-identical to the pre-heat engine** on all 11 scenes at
-`--verify-every 1`, and `nonneg.sh`, `scenes-regress.sh` and `--paint-test` pass. Nothing
-reads temperature yet except diffusion itself, so this is guaranteed by construction and
-checked anyway.
+Through step 3 the cell grid was **bit-identical to the pre-heat engine** on all 11
+scenes at `--verify-every 1`: nothing read temperature except diffusion. Step 4 is the
+first step that lets temperature change matter, so from there the inert scenes (`default`,
+`pile`, `tank`, `tankoil`, `vessel`, `layers`, everything at 295 K) are still
+bit-identical and the hot ones are **not, on purpose** — see "What step 4 changed" below.
 
 ### Step 0, and why it was skipped
 
@@ -125,28 +128,108 @@ endpoint. Deliberately later.
 - Determinism: `temphash` identical across processes, `--tg 8x32 / 64x1`,
   `--halo 32 / 64`.
 
+## Step 4 — transitions and hot products
+
+Both live in `pc_emit`, after diffusion, on the temperature the output cell will hold:
+
+1. **Product floor.** If the output's material differs from its source's at time t, a
+   reaction made it this step, and it is written at `max(T, born)`. That predicate is
+   exactly "authored by a contact or decay row", so no branch of commit has to report
+   it. `born` is non-zero only for FIRE 1300, SMOKE 600, STEAM 373, LAVA 1450: combustion
+   and quenching *create* heat. This is the one place heat is not conserved, and it is
+   meant not to be.
+2. **Transition.** `T > high → highTo`, else `T < low → lowTo`, strict compares so
+   0xFFFF / 0 mean "never" with no sentinel branch. It **keeps T**, so diffusion's
+   conservation survives a phase change. Never the product floor: water that melted
+   from 260 K ice must not jump to anything.
+
+| | high → | low → |
+|---|---|---|
+| WATER | > 383 K → STEAM | < 271 K → ICE |
+| ICE | > 275 K → WATER | — |
+| LAVA | — | < 1000 K → STONE |
+
+Hysteresis is in the numbers: 271/275 around 273; 383 against the 373 that contact
+steam is born at, so it condenses on its timer. Steam still over 383 K when its timer
+runs out re-boils at once — hot steam stays steam, cooled steam rains — with no new row.
+STONE has no melt: a lava pool must not dissolve its own vessel.
+
+**No probability on the threshold.** The plan allowed a regA-decorrelated chance so a
+boundary advances as a front. It was not needed: T is continuous and conserved, so a
+deterministic threshold with a gap already advances cell by cell, and the flicker TPT
+issue #998 describes comes from *probabilistic conduction*, which this engine does not
+have.
+
+**The lava threshold is a measured choice.** Basalt's solidus is ~1270 K. Without latent
+heat a cell crusts the moment its sensible heat is gone, so at 1100 K a lava blob dropped
+on ash walled itself off in crust (`lavaash`: 16361 of 18200 ash never reached, 273 lava left).
+Swept 1100 / 1000 / 900 / 700:
+
+| lowT | `lavaash` ash left @2500 | lava crusted there | `thermal` crust @3000 |
+|---|---|---|---|
+| 1100 | 16361 of 18200 | 3219 (273 still lava) | 2486 |
+| 1000 | 71 | 10861 | 1496 |
+| 900 | 1 | 4527 | 596 |
+| 700 | 0 | 470 | 42 |
+
+1000 K keeps "lava melts what is soft" (99.6% of the bed) and keeps a crust you can see.
+The gap below the solidus is the stand-in for the latent heat that is not modelled.
+
+### What step 4 changed, and how the harness was re-stated
+
+`scenes-regress.sh` moved on the three scenes with hot matter. Each band was re-stated in
+the same commit, with the old and new numbers in the script:
+
+- **`lavawater`** — the quench stone keeps the lava's 1450 K and boils water by
+  conduction; all lava eventually crusts. Steam peaks at 1502 (was 136..228), and the
+  cycle still **closes exactly** — water back to 18200, steam 0 — at ~28000 steps instead
+  of ~12000, because the heat has to leave through the void first. The run is now 32000
+  steps.
+- **`lavaash`** — the lava count stopped being a pure read of the melt rate once lava
+  could crust, so the bands read **ash consumed**, which only the melt row changes. The
+  1 s band translates exactly and still passes unchanged.
+- **`garden`** — fire born at 1300 K boils some of the water plants grow into; the
+  final-plant floor went 600 → 440.
+
+New on both: **mass families**, exact at every sample — lava+stone and water+steam on
+`lavawater`, lava+stone+ash on `lavaash`. These are the STRONG test for materials that
+react, but only into each other; `total_delta` cannot see one being created while another
+is destroyed. The fingerprint (process / `--tg` / `--halo`) now includes the THERMAL line,
+so determinism covers the temperature plane on every scene.
+
+## Step 5 — content and the thermal instrument
+
+- **ICE** (id 11, static, authored at 253 K, conduct 55) and **METAL** (id 12, static,
+  conduct 200, no reactions, does not melt) took two of the freed slots. They reach the
+  brush through `GR_MAT_COUNT` with no host change.
+- **`--scene thermal`**: two sealed compartments, lava and water, joined by a metal bar
+  through the divider, with an ice block in the water. No contact row can fire, so every
+  material change is a transition: water at the bar tip boils, steam rains back, water
+  beside the ice freezes and then the ice melts, and the lava crusts.
+- **Heat view**, the fourth `v` mode: log blackbody ramp from ambient to 2000 K, cold blue
+  below ambient, void drawn as void.
+
+**Gates, `scenes-regress.sh` `thermal` section, with and without surface exchange:**
+metal and empty exact; water+ice+steam exact; lava+stone exact; ice both above *and*
+below its start (both directions of the boundary are live, so the invariants are not
+vacuous); steam and crust both happen; `void_bad` 0. With `GR_SURFACE=0`, the
+**temperature sum is exactly constant over 3001 samples through every one of those
+transitions.** Positive controls (rebuilt kernels, run by hand): a transition that adds
+one unit gives 255 distinct sums in 400 steps; the product floor applied to every cell
+instead of only reaction products gives 401. The real kernel gives 1.
+
 ## What is left
 
-**Step 4 — transitions, in commit.** `pc_emit` already has the diffused time-t temperature
-of the arriving matter in a register, which is exactly the input a transition needs.
-Columns `highT → highTo` and `lowT → lowTo` with a gap between them (hysteresis), evaluated
-from time-t state so both threads of a move agree (L1). Optionally a `regA`-decorrelated
-probability so a boundary advances as a front instead of flickering (TPT issue #998 is
-exactly that flicker). A transition changes material and keeps T, so heat stays conserved
-and the STRONG per-material min==max test is what catches the symmetric create/destroy
-hazard of A.1.5.
-
-**Product temperature for exothermic reactions.** Today a reaction product keeps its
-reactant's T, so oil that ignites becomes fire at 295 K. The rule to add is "a reaction
-product is authored at no less than its own `init`" — heat is *created* by combustion, and
-that is the point; only diffusion has to conserve.
-
-**Step 5 — content and instruments.** ICE and a metal from the freed slots; a heat view
-mode; a `thermal` verify scene (a metal bar dipped in lava whose glow front travels; an ice
-front that stalls at the radius where influx balances loss). No current scene has a
-thermal phase boundary, so the STRONG test cannot see the A.1.5 hazard until that scene
-exists. Fit the `conduct` column against it: today's values are diffusivity *ranks* times a
-guessed scale, recorded as unfitted in `Materials.h`. Leave the existing lava/water contact
-rows alone until then, so the regression bands do not all move at once.
-
-**Before merge:** re-measure the soup floor on a quiet machine.
+- **Latent heat and heat capacity.** Both are deliberately absent, so T itself is the
+  conserved quantity. With them the conserved quantity becomes c·T + phase enthalpy,
+  and the flux has to be divided per endpoint. Ice would then melt slowly at 273 K
+  instead of warming straight through, and the lava threshold could move up to the real
+  solidus.
+- **Fit `conduct`** against `thermal`. The values are still diffusivity ranks times a
+  guessed scale, and the void's surface rate (2) sets how long every hot scene takes to
+  settle. It is the single most consequential unfitted number added here.
+- **Stochastic rounding is unbiased but not monotone.** A cell 1/8 K above four cooler
+  neighbours can lose up to four units in one step, so `range_k` can read 294.875 in a
+  world whose floor is 295. It is one LSB and harmless to every threshold here, but it is
+  why no test asserts a maximum principle.
+- **Before merge:** re-measure the soup floor on a quiet machine.
