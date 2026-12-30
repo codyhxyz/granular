@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>granular: a falling sand game for the Mac</title>
+<meta name="description" content="Pour sand, flood it, set it on fire. granular is a falling sand sandbox for Apple silicon Macs, simulated entirely on the graphics chip. The code is on GitHub.">
+<link rel="canonical" href="https://tpt-granular.codyh.xyz/">
+<link rel="icon" href="/favicon.png">
+<meta name="theme-color" content="#0e0e12">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://tpt-granular.codyh.xyz/">
+<meta property="og:title" content="granular: a falling sand game for the Mac">
+<meta property="og:description" content="Pour sand, flood it, set it on fire. Simulated entirely on the graphics chip.">
+<meta property="og:image" content="https://tpt-granular.codyh.xyz/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The word granular beside a falling sand world with water, sand, lava and burning oil">
+<meta property="og:video" content="https://tpt-granular.codyh.xyz/media/promo.mp4">
+<meta property="og:video:secure_url" content="https://tpt-granular.codyh.xyz/media/promo.mp4">
+<meta property="og:video:type" content="video/mp4">
+<meta property="og:video:width" content="1200">
+<meta property="og:video:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/fonts/handjet.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: Handjet; src: url(/fonts/handjet.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Schibsted Grotesk"; src: url(/fonts/schibsted.woff2) format("woff2"); font-weight: 400 900; font-display: swap; }
+
+/* The page is one tank: each section is a material, cut from real footage, stacked by the density ranks in the game's
+   own material table (air 0, oil 5, water 6, sand 8, lava 9, stone 10). --cell is how big one grain is
+   drawn, --calm how much its speckle is quietened behind text. */
+:root { --cell: 3px; --calm: .5; --ink: #0e0e12; --gutter: clamp(20px, 5vw, 72px); }
+* { box-sizing: border-box; margin: 0; }
+html { background: #65605a; -webkit-text-size-adjust: 100%; }
+body { font: 500 clamp(18px, 1.35vw, 20px)/1.55 "Schibsted Grotesk", system-ui, sans-serif; color: #fff; }
+a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 2px; }
+a:hover { text-decoration-thickness: 4px; }
+:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; }
+
+.layer { padding: 0 var(--gutter); background-repeat: repeat; image-rendering: pixelated; }
+.air   { background-color: var(--ink); }
+.oil   { --m: 74 54 30; background: linear-gradient(rgb(var(--m) / var(--calm)) 0 0), rgb(var(--m)) url(/media/oil.png) 0 0 / calc(128 * var(--cell)); --grain: 6.9; }
+.water { --m: 47 107 207; background: linear-gradient(rgb(var(--m) / var(--calm)) 0 0), rgb(var(--m)) url(/media/water.png) 0 0 / calc(128 * var(--cell)); --grain: 8; }
+.sand  { --m: 213 183 111; background: linear-gradient(rgb(var(--m) / var(--calm)) 0 0), rgb(var(--m)) url(/media/sand.png) 0 0 / calc(128 * var(--cell)); --grain: 2; color: var(--ink); }
+.lava  { --m: 225 87 25; background: linear-gradient(rgb(var(--m) / var(--calm)) 0 0), rgb(var(--m)) url(/media/lava.png) 0 0 / calc(64 * var(--cell)); --grain: 7.63; color: var(--ink); }
+.stone { --m: 101 96 90; background: linear-gradient(rgb(var(--m) / var(--calm)) 0 0), rgb(var(--m)) url(/media/stone.png) 0 0 / calc(128 * var(--cell)); --grain: 2; }
+.inner { max-width: 1240px; margin: 0 auto; }
+
+/* Handjet builds each letter from small shapes, so a heading is made of its section's grain: drops, squares, blobs. */
+h1, h2 { font-family: Handjet, monospace; font-variation-settings: "ELSH" var(--grain, 2), "ELGR" 1; text-wrap: balance; }
+h1 { font-size: clamp(104px, 16vw, 232px); font-weight: 700; line-height: .74; color: #d5b76f; margin-left: -.03em; }
+h2 { font-size: clamp(50px, 6.2vw, 92px); font-weight: 700; line-height: .92; }
+h3 { font-size: 1.2em; font-weight: 700; line-height: 1.3; }
+p { max-width: 34em; text-wrap: pretty; }
+video { display: block; width: 100%; height: auto; }
+
+/* The world stands on a stone floor that runs the whole width of the page. */
+.top { display: grid; grid-template-columns: minmax(0, 1fr) min(56vw, 88svh, 768px); align-items: end; }
+.intro { position: relative; z-index: 1; padding: 48px 0 clamp(48px, 8svh, 104px); }
+.intro h1 { margin-bottom: .22em; }
+.intro p { font-size: 1.2em; line-height: 1.45; max-width: 19em; }
+.world { margin-right: calc(-1 * var(--gutter)); }
+.floor { --calm: 0; height: calc(8 * var(--cell)); margin-top: calc(-8 * var(--cell)); position: relative; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 18px 28px; margin-top: 32px; }
+.button { display: inline-block; padding: .7em 1.15em; background: #d5b76f url(/media/sand.png) 0 0 / calc(128 * var(--cell)); image-rendering: pixelated; color: var(--ink); font-weight: 700; text-decoration: none; }
+.button:hover { text-decoration: underline; text-decoration-thickness: 2px; }
+.button:focus-visible { outline-color: #fff; }
+
+/* Tanks stand on the next section, which is heavier. */
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 480px); gap: clamp(32px, 7vw, 112px); align-items: end; padding-top: clamp(64px, 9vw, 128px); }
+.pair.left { grid-template-columns: minmax(0, 480px) minmax(0, 1fr); }
+.pair.left .words { order: 1; }
+.words { align-self: center; padding-bottom: clamp(48px, 7vw, 112px); }
+.words p, .open > p { margin-top: 1.1em; }
+.open { padding: clamp(64px, 9vw, 128px) 0; }
+
+.pour { list-style: none; padding: 0; margin-top: 56px; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 40px 28px; }
+.pour i { display: block; width: 96px; height: 96px; margin-bottom: 14px; background: url(/media/materials.png) calc(var(--n) * -96px) 0 / 960px 96px; image-rendering: pixelated; }
+.pour b { display: block; font-size: 1.1em; }
+.pour span { display: block; font-size: .9em; line-height: 1.45; }
+
+pre { margin-top: 28px; padding: 24px 28px; max-width: 100%; overflow-x: auto; background: var(--ink); color: #fff; font: 500 16px/1.75 ui-monospace, "SF Mono", Menlo, monospace; }
+.asks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 44px clamp(32px, 7vw, 112px); margin-top: clamp(56px, 7vw, 96px); }
+.asks p { margin-top: .35em; }
+
+.pause { position: fixed; right: 16px; bottom: 16px; z-index: 2; padding: .5em .9em; border: 0; background: var(--ink); color: #fff; font: inherit; font-size: 15px; cursor: pointer; }
+
+@media (max-width: 860px) {
+  .top { grid-template-columns: minmax(0, 1fr); }
+  .intro { padding: 56px 0 8px; }
+  .world { margin: 0 calc(-1 * var(--gutter)); }
+  .pair, .pair.left { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .pair.left .words { order: 0; }
+  .words { padding-bottom: 40px; }
+  .pour { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .asks { grid-template-columns: minmax(0, 1fr); }
+  pre { font-size: 14px; padding: 20px; }
+}
+</style>
+</head>
+<body>
+
+<header class="layer air">
+  <div class="inner top">
+    <div class="intro">
+      <h1>granular</h1>
+      <p>A falling sand game for the Mac. Pour it, flood it, set it on fire. The whole world runs on the graphics chip, so it can be millions of grains big.</p>
+      <div class="actions">
+        <a class="button" href="https://github.com/codyhxyz/granular">See the code on GitHub</a>
+        <a href="#build">Build it on your Mac</a>
+      </div>
+    </div>
+    <div class="world"><video src="/media/mixed.mp4" poster="/media/mixed.webp" width="1024" height="1024" muted loop playsinline preload="auto" aria-label="A column of water collapses around a block of lava while a ball of sand falls and oil burns"></video></div>
+  </div>
+</header>
+<div class="layer stone floor" aria-hidden="true"></div>
+
+<main>
+<section class="layer oil">
+  <div class="inner pair">
+    <div class="words">
+      <h2>Light one corner</h2>
+      <p>The flame eats its way across the pool. Smoke boils up behind it, drifts, and settles as ash. Plants burn too, and lava sets fire to anything that will catch.</p>
+    </div>
+    <video src="/media/oilfire.mp4" poster="/media/oilfire.webp" width="718" height="752" muted loop playsinline preload="metadata" aria-label="A fire front burns from left to right through a tank of oil"></video>
+  </div>
+</section>
+
+<section class="layer water">
+  <div class="inner pair left">
+    <div class="words">
+      <h2>Heavy things sink</h2>
+      <p>This tank starts upside down, with sand on top and oil at the bottom. Let go and they trade places until the lightest one floats.</p>
+      <p>The page you’re reading is stacked the same way. Below the water it’s sand, then lava, then stone.</p>
+    </div>
+    <video src="/media/layers.mp4" poster="/media/layers.webp" width="718" height="906" muted loop playsinline preload="metadata" aria-label="Layers of sand, water and oil swap places until oil is on top and sand is at the bottom"></video>
+  </div>
+</section>
+
+<section class="layer sand">
+  <div class="inner open">
+    <h2>Ten things to pour</h2>
+    <p>Nothing ever disappears. It only turns into something else, and the project’s tests count every cell in the world to prove it.</p>
+    <ul class="pour">
+      <li><i style="--n:0"></i><b>Fire</b><span>Spreads through oil and plants, then turns to smoke.</span></li>
+      <li><i style="--n:1"></i><b>Smoke</b><span>Rises, wanders, and settles as ash.</span></li>
+      <li><i style="--n:2"></i><b>Steam</b><span>Rises, then turns back into water.</span></li>
+      <li><i style="--n:3"></i><b>Plant</b><span>Drinks water and grows into it.</span></li>
+      <li><i style="--n:4"></i><b>Oil</b><span>Floats on water. Burns.</span></li>
+      <li><i style="--n:5"></i><b>Water</b><span>Finds its level and puts out fires.</span></li>
+      <li><i style="--n:6"></i><b>Ash</b><span>Sinks in water. Melts into lava.</span></li>
+      <li><i style="--n:7"></i><b>Sand</b><span>Piles up at a slope, like the real thing.</span></li>
+      <li><i style="--n:8"></i><b>Lava</b><span>Lights what burns. Water turns it to stone.</span></li>
+      <li><i style="--n:9"></i><b>Stone</b><span>Stays where you put it.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="layer lava">
+  <div class="inner pair">
+    <div class="words">
+      <h2>Lava takes back the ash</h2>
+      <p>Drop some on a bed of ash and it melts its way to the floor, turning everything it touches into more lava. Douse it with water and the edge sets as stone.</p>
+    </div>
+    <video src="/media/lavaash.mp4" poster="/media/lavaash.webp" width="718" height="928" muted loop playsinline preload="metadata" aria-label="A blob of lava melts down through a tank of grey ash"></video>
+  </div>
+</section>
+
+<section class="layer stone" id="build">
+  <div class="inner open">
+    <h2>Build it on your Mac</h2>
+    <p>There’s no download yet, so you build it from the code. You need a Mac with Apple silicon, macOS 15 or later, and Xcode with Swift 6. The first build takes a few minutes.</p>
+<pre tabindex="0" aria-label="Build commands"><code>git clone https://github.com/codyhxyz/granular.git
+cd granular
+swift build -c release
+.build/release/granular --scale 1 --size 1024</code></pre>
+    <p>Drag to pour and right-drag to erase. Keys 0 to 9 pick a material, scrolling zooms, and Space pauses.</p>
+    <div class="actions"><a class="button" href="https://github.com/codyhxyz/granular">See the code on GitHub</a></div>
+
+    <div class="asks">
+      <div><h3>How big can a world be?</h3><p>On an Apple M5, a world of 4.2 million cells runs at 440 steps a second. The toughest test, a world packed 92% full with nine materials all reacting, runs at 240.</p></div>
+      <div><h3>Is this The Powder Toy?</h3><p>No. It belongs to the same family of games, but it’s written from scratch in Swift and Metal and uses none of The Powder Toy’s code.</p></div>
+      <div><h3>What’s next?</h3><p>Heat. Water that freezes and boils, ice that melts and metal that conducts are on the <a href="https://github.com/codyhxyz/granular/tree/heat">heat branch</a>. The clips on this page were recorded there.</p></div>
+      <div><h3>Can I reuse the code?</h3><p>You can read all of it, but it has no licence yet. <a href="https://github.com/codyhxyz/granular/issues">Open an issue</a> and ask first.</p></div>
+      <div><h3>Can I play something now?</h3><p>Yes, in your browser: <a href="https://tpt3d.codyh.xyz/">Powder Toy 3D</a> is falling sand with a third dimension, and <a href="https://tpt-hyperreal.codyh.xyz/">tpt-hyperreal</a> is water, sand and lava in a glass tank.</p></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<button class="pause" type="button" hidden>Pause the clips</button>
+<script>
+const clips = [...document.querySelectorAll('video')];
+const button = document.querySelector('.pause');
+const inView = new Set();
+let playing = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function update() {
+  button.textContent = playing ? 'Pause the clips' : 'Play the clips';
+  for (const clip of clips) {
+    if (!playing || !inView.has(clip)) { clip.pause(); continue; }
+    clip.play().catch((error) => {
+      if (error.name === 'AbortError') return; // scrolled away before it started
+      if (error.name !== 'NotAllowedError') throw error;
+      playing = false; // the browser wants a tap first (Low Power Mode), so the button offers one
+      update();
+    });
+  }
+}
+
+const watch = new IntersectionObserver((entries) => {
+  for (const entry of entries) inView[entry.isIntersecting ? 'add' : 'delete'](entry.target);
+  update();
+}, { threshold: 0.15 });
+clips.forEach((clip) => watch.observe(clip));
+
+button.hidden = false;
+button.addEventListener('click', () => { playing = !playing; update(); });
+</script>
+</body>
+</html>

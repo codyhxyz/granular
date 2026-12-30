@@ -6,6 +6,8 @@
 
 GPU-native falling sand — Metal compute, Apple Silicon, unified memory.
 
+**See it move: [tpt-granular.codyh.xyz](https://tpt-granular.codyh.xyz)** (the page lives in `site/`; `site/deploy.sh` puts pushed `main` online)
+
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Apple%20Silicon-blue)](#build)
 [![Swift](https://img.shields.io/badge/Swift-6-orange?logo=swift&logoColor=white)](#build)
 [![Metal](https://img.shields.io/badge/GPU-Metal-black?logo=apple&logoColor=white)](#architecture)
