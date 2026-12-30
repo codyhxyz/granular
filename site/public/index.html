@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>granular: a falling sand game for the Mac</title>
-<meta name="description" content="Pour sand, flood it, set it on fire. granular is a falling sand sandbox for Apple silicon Macs, simulated entirely on the graphics chip. The code is on GitHub.">
+<meta name="description" content="Pour sand, flood it, set it on fire. granular is a falling sand sandbox for Apple silicon Macs, simulated entirely on the graphics chip. Free to download, with the code on GitHub.">
 <link rel="canonical" href="https://tpt-granular.codyh.xyz/">
 <link rel="icon" href="/favicon.png">
 <meta name="theme-color" content="#0e0e12">
@@ -63,6 +63,7 @@ video { display: block; width: 100%; height: auto; }
 .world { margin-right: calc(-1 * var(--gutter)); }
 .floor { --calm: 0; height: calc(8 * var(--cell)); margin-top: calc(-8 * var(--cell)); position: relative; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 18px 28px; margin-top: 32px; }
+.intro .needs { max-width: none; margin-top: 20px; font-size: .95em; }
 .button { display: inline-block; padding: .7em 1.15em; background: #d5b76f url(/media/sand.png) 0 0 / calc(128 * var(--cell)); image-rendering: pixelated; color: var(--ink); font-weight: 700; text-decoration: none; }
 .button:hover { text-decoration: underline; text-decoration-thickness: 2px; }
 .button:focus-visible { outline-color: #fff; }
@@ -75,12 +76,12 @@ video { display: block; width: 100%; height: auto; }
 .words p, .open > p { margin-top: 1.1em; }
 .open { padding: clamp(64px, 9vw, 128px) 0; }
 
-.pour { list-style: none; padding: 0; margin-top: 56px; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 40px 28px; }
-.pour i { display: block; width: 96px; height: 96px; margin-bottom: 14px; background: url(/media/materials.png) calc(var(--n) * -96px) 0 / 960px 96px; image-rendering: pixelated; }
+.pour { list-style: none; padding: 0; margin-top: 56px; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 44px 24px; }
+.pour i { display: block; width: 96px; height: 96px; margin-bottom: 14px; background: url(/media/materials.png) calc(var(--n) * -96px) 0 / 1152px 96px; image-rendering: pixelated; }
 .pour b { display: block; font-size: 1.1em; }
 .pour span { display: block; font-size: .9em; line-height: 1.45; }
 
-pre { margin-top: 28px; padding: 24px 28px; max-width: 100%; overflow-x: auto; background: var(--ink); color: #fff; font: 500 16px/1.75 ui-monospace, "SF Mono", Menlo, monospace; }
+pre { margin-top: 16px; padding: 24px 28px; max-width: 100%; overflow-x: auto; background: var(--ink); color: #fff; font: 500 16px/1.75 ui-monospace, "SF Mono", Menlo, monospace; }
 .asks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 44px clamp(32px, 7vw, 112px); margin-top: clamp(56px, 7vw, 96px); }
 .asks p { margin-top: .35em; }
 
@@ -107,9 +108,10 @@ pre { margin-top: 28px; padding: 24px 28px; max-width: 100%; overflow-x: auto; b
       <h1>granular</h1>
       <p>A falling sand game for the Mac. Pour it, flood it, set it on fire. The whole world runs on the graphics chip, so it can be millions of grains big.</p>
       <div class="actions">
-        <a class="button" href="https://github.com/codyhxyz/granular">See the code on GitHub</a>
-        <a href="#build">Build it on your Mac</a>
+        <a class="button" href="https://github.com/codyhxyz/granular/releases/latest/download/granular.dmg">Download for Mac</a>
+        <a href="https://github.com/codyhxyz/granular">Code on GitHub</a>
       </div>
+      <p class="needs">Free. Needs Apple silicon and macOS 15 or later.</p>
     </div>
     <div class="world"><video src="/media/mixed.mp4" poster="/media/mixed.webp" width="1024" height="1024" muted loop playsinline preload="auto" aria-label="A column of water collapses around a block of lava while a ball of sand falls and oil burns"></video></div>
   </div>
@@ -140,7 +142,7 @@ pre { margin-top: 28px; padding: 24px 28px; max-width: 100%; overflow-x: auto; b
 
 <section class="layer sand">
   <div class="inner open">
-    <h2>Ten things to pour</h2>
+    <h2>Twelve things to pour</h2>
     <p>Nothing ever disappears. It only turns into something else, and the project’s tests count every cell in the world to prove it.</p>
     <ul class="pour">
       <li><i style="--n:0"></i><b>Fire</b><span>Spreads through oil and plants, then turns to smoke.</span></li>
@@ -148,11 +150,13 @@ pre { margin-top: 28px; padding: 24px 28px; max-width: 100%; overflow-x: auto; b
       <li><i style="--n:2"></i><b>Steam</b><span>Rises, then turns back into water.</span></li>
       <li><i style="--n:3"></i><b>Plant</b><span>Drinks water and grows into it.</span></li>
       <li><i style="--n:4"></i><b>Oil</b><span>Floats on water. Burns.</span></li>
-      <li><i style="--n:5"></i><b>Water</b><span>Finds its level and puts out fires.</span></li>
-      <li><i style="--n:6"></i><b>Ash</b><span>Sinks in water. Melts into lava.</span></li>
-      <li><i style="--n:7"></i><b>Sand</b><span>Piles up at a slope, like the real thing.</span></li>
-      <li><i style="--n:8"></i><b>Lava</b><span>Lights what burns. Water turns it to stone.</span></li>
-      <li><i style="--n:9"></i><b>Stone</b><span>Stays where you put it.</span></li>
+      <li><i style="--n:5"></i><b>Water</b><span>Finds its level. Puts out fires, freezes, boils.</span></li>
+      <li><i style="--n:6"></i><b>Ice</b><span>Chills what it touches. Melts into water.</span></li>
+      <li><i style="--n:7"></i><b>Ash</b><span>Sinks in water. Melts into lava.</span></li>
+      <li><i style="--n:8"></i><b>Sand</b><span>Piles up at a slope, like the real thing.</span></li>
+      <li><i style="--n:9"></i><b>Lava</b><span>Lights what burns. Cools into stone.</span></li>
+      <li><i style="--n:10"></i><b>Metal</b><span>Carries heat, even through a wall.</span></li>
+      <li><i style="--n:11"></i><b>Stone</b><span>Stays where you put it.</span></li>
     </ul>
   </div>
 </section>
@@ -167,23 +171,24 @@ pre { margin-top: 28px; padding: 24px 28px; max-width: 100%; overflow-x: auto; b
   </div>
 </section>
 
-<section class="layer stone" id="build">
+<section class="layer stone" id="download">
   <div class="inner open">
-    <h2>Build it on your Mac</h2>
-    <p>There’s no download yet, so you build it from the code. You need a Mac with Apple silicon, macOS 15 or later, and Xcode with Swift 6. The first build takes a few minutes.</p>
+    <h2>Put it on your Mac</h2>
+    <p>It’s free. You need a Mac with Apple silicon and macOS 15 or later. Open the download and drag granular into Applications.</p>
+    <p>Then drag to pour and right-drag to erase. Click a material to pick it, scroll to zoom, and press Space to pause. If it all goes wrong, ⌘Z rewinds the whole world.</p>
+    <div class="actions"><a class="button" href="https://github.com/codyhxyz/granular/releases/latest/download/granular.dmg">Download for Mac</a> <a href="https://github.com/codyhxyz/granular">See the code on GitHub</a></div>
+
+    <div class="asks">
+      <div><h3>How big can a world be?</h3><p>You start with 4.2 million cells, 2048 on each side. On an Apple M5, a world that size can run at about 440 steps a second.</p></div>
+      <div><h3>Does heat work?</h3><p>Yes. Everything has a temperature, and it spreads. Water freezes and boils, ice melts, and lava cools into stone. Press V until you see the heat view.</p></div>
+      <div><h3>Is this The Powder Toy?</h3><p>No. It belongs to the same family of games, but it’s written from scratch in Swift and Metal and uses none of The Powder Toy’s code.</p></div>
+      <div><h3>Can I use the code?</h3><p>You can read it and build it for yourself. For anything else, <a href="https://github.com/codyhxyz/granular/issues">open an issue</a> and ask first.</p></div>
+      <div><h3>No Mac?</h3><p>Two related games run in a browser: <a href="https://tpt3d.codyh.xyz/">Powder Toy 3D</a> is falling sand with a third dimension, and <a href="https://tpt-hyperreal.codyh.xyz/">tpt-hyperreal</a> is water, sand and lava in a glass tank.</p></div>
+      <div><h3>How do I build it?</h3><p>With Xcode installed:</p>
 <pre tabindex="0" aria-label="Build commands"><code>git clone https://github.com/codyhxyz/granular.git
 cd granular
 swift build -c release
-.build/release/granular --scale 1 --size 1024</code></pre>
-    <p>Drag to pour and right-drag to erase. Keys 0 to 9 pick a material, scrolling zooms, and Space pauses.</p>
-    <div class="actions"><a class="button" href="https://github.com/codyhxyz/granular">See the code on GitHub</a></div>
-
-    <div class="asks">
-      <div><h3>How big can a world be?</h3><p>On an Apple M5, a world of 4.2 million cells runs at 440 steps a second. The toughest test, a world packed 92% full with nine materials all reacting, runs at 240.</p></div>
-      <div><h3>Is this The Powder Toy?</h3><p>No. It belongs to the same family of games, but it’s written from scratch in Swift and Metal and uses none of The Powder Toy’s code.</p></div>
-      <div><h3>What’s next?</h3><p>Heat. Water that freezes and boils, ice that melts and metal that conducts are on the <a href="https://github.com/codyhxyz/granular/tree/heat">heat branch</a>. The clips on this page were recorded there.</p></div>
-      <div><h3>Can I reuse the code?</h3><p>You can read all of it, but it has no licence yet. <a href="https://github.com/codyhxyz/granular/issues">Open an issue</a> and ask first.</p></div>
-      <div><h3>Can I play something now?</h3><p>Yes, in your browser: <a href="https://tpt3d.codyh.xyz/">Powder Toy 3D</a> is falling sand with a third dimension, and <a href="https://tpt-hyperreal.codyh.xyz/">tpt-hyperreal</a> is water, sand and lava in a glass tank.</p></div>
+.build/release/granular</code></pre></div>
     </div>
   </div>
 </section>
