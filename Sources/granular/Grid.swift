@@ -234,6 +234,11 @@ final class Grid {
         return Int(liveField()[((cy + 1) * cstride + (cx + 1)) * 4])
     }
 
+    /// Still air: the state a fresh allocation starts in.
+    func clearField() {
+        for b in fields + [fieldSrc, fieldBias] { memset(b.contents(), 0, b.length) }
+    }
+
     func zeroDebugCounters() {
         memset(debug.contents(), 0, MemoryLayout<UInt32>.stride * 16)
     }

@@ -11,6 +11,8 @@ import GranularShaderTypes
 ///  THE SCENE SET, AND WHAT EACH ONE IS FOR
 /// ---------------------------------------------------------------------------
 ///
+///   empty      Nothing but the border. A blank canvas for the window.
+///
 ///   default    STONE / SAND / WATER only. No material in it carries a reaction
 ///              tag, so NO REACTION ROW CAN FIRE and per-material counts are
 ///              exactly invariant. This is the scene the mass-conservation
@@ -90,6 +92,7 @@ import GranularShaderTypes
 /// MEASUREMENTS APPLY (`SceneKind.measurements`), so `--verify` can report the
 /// right numbers without anyone hand-specifying a region on the command line.
 enum SceneKind: String, CaseIterable {
+    case empty
     case standard
     case mixed
     case soup
@@ -107,6 +110,7 @@ enum SceneKind: String, CaseIterable {
 
     init?(argument: String) {
         switch argument.lowercased() {
+        case "empty", "blank":          self = .empty
         case "default", "standard":     self = .standard
         case "mixed", "pockets", "react": self = .mixed
         case "soup":                    self = .soup
@@ -205,7 +209,7 @@ extension SceneKind {
         case .standard, .mixed:
             // The default layout's floor is n/64 thick, not n/32.
             return SceneGeometry(floorY: n - max(4, n / 64))
-        case .soup:
+        case .empty, .soup:
             return .flat(n)
         case .pile:
             let s = SceneKind.pileShelf(n)
@@ -251,7 +255,7 @@ extension SceneKind {
 
     var measurements: SceneMeasurements {
         switch self {
-        case .standard, .mixed: return []
+        case .empty, .standard, .mixed: return []
         case .soup:             return [.reaction]
         case .pile:             return [.repose]
         case .tank, .tankoil:   return [.level]
@@ -483,6 +487,7 @@ enum Scene {
             let c = Canvas(p: base, n: grid.size, halo: grid.halo,
                            stride: grid.stride, seed: seed)
             switch kind {
+            case .empty:     c.clearInterior()
             case .soup:      soup(c)
             case .pile:      pile(c)
             case .tank:      tank(c, GR_WATER)

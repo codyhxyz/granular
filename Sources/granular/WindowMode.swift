@@ -35,6 +35,7 @@ final class WindowMode {
 
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
+        app.mainMenu = makeMenu()
 
         let ctx = try GPUContext()
         let grid = try Grid(device: ctx.device, size: opts.size, halo: opts.halo,
@@ -70,6 +71,7 @@ final class WindowMode {
 
         let names = (0..<Int(GR_MAT_COUNT)).map { Cell.name($0) }
         let hud = HUDView(frame: view.bounds, palette: palette, names: names)
+        hud.onPick = { controls.selectMaterial($0) }
         view.addSubview(hud)
 
         let renderer = try Renderer(ctx: ctx, grid: grid, sim: sim, view: view,
@@ -81,7 +83,7 @@ final class WindowMode {
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered,
                               defer: false)
-        window.title = "granular \(opts.size)x\(opts.size) \(opts.scheme.name)"
+        window.title = "granular"
         window.contentView = view
         window.center()
         window.makeKeyAndOrderFront(nil)
@@ -93,6 +95,60 @@ final class WindowMode {
         app.delegate = delegate
         app.activate(ignoringOtherApps: true)
         app.run()
+    }
+
+    /// The scenes worth playing in. The rest are instruments; `--scene` has them.
+    private static let worlds: [(String, SceneKind)] = [
+        ("Empty",                .empty),
+        ("Sand and Water",       .standard),
+        ("A Bit of Everything",  .mixed),
+        ("Hourglass",            .pile),
+        ("Oil Fire",             .oilfire),
+        ("Burning Garden",       .garden),
+        ("Lava Meets Water",     .lavawater),
+        ("Hot and Cold",         .thermal),
+    ]
+
+    /// The standard shortcuts (⌘Q, ⌘H, ⌘W, ⌘M) exist only if a menu carries them.
+    private static func makeMenu() -> NSMenu {
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Hide granular",
+                        action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit granular",
+                        action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo",
+                         action: #selector(GranularMTKView.undoWorld(_:)), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo",
+                         action: #selector(GranularMTKView.redoWorld(_:)), keyEquivalent: "Z")
+
+        let worldMenu = NSMenu(title: "New World")
+        for (title, kind) in worlds {
+            let item = worldMenu.addItem(withTitle: title,
+                                         action: #selector(GranularMTKView.newWorld(_:)),
+                                         keyEquivalent: kind == .empty ? "n" : "")
+            item.representedObject = kind
+            if kind == .empty { worldMenu.addItem(.separator()) }
+        }
+        worldMenu.addItem(.separator())
+        worldMenu.addItem(withTitle: "Restart This World",
+                          action: #selector(GranularMTKView.restartWorld(_:)), keyEquivalent: "r")
+
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close",
+                           action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "Minimize",
+                           action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+
+        let main = NSMenu()
+        for menu in [appMenu, editMenu, worldMenu, windowMenu] {
+            let item = NSMenuItem()
+            item.submenu = menu
+            main.addItem(item)
+        }
+        return main
     }
 
     /// The HUD swatch colours. This used to be a THIRD hand-rolled dispatch of
@@ -123,7 +179,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 //                               handler BEFORE it signalled, so the semaphore
 //                               is the happens-before edge; no extra lock)
 //    3. advance the camera      easing, using measured wall dt
-//    4. APPLY THE BRUSH         CPU stores into grid.src -- legal only here,
+//    4. MENU, THEN BRUSH        CPU stores into grid.src -- legal only here,
 //                               between "GPU finished" and "next encode"
 //    5. encode sim steps        reads grid.src, so it sees the paint
 //    6. encode the live count   over the post-swap grid, a few times a second
@@ -170,6 +226,8 @@ private final class Renderer: NSObject, MTKViewDelegate {
 
     /// Depth 1: the CPU may only touch the grid when nothing is in flight.
     private let inFlight = DispatchSemaphore(value: 1)
+
+    private var history = History()
 
     private var lastTime = CACurrentMediaTime()
     private var frameIndex = 0
@@ -265,6 +323,7 @@ private final class Renderer: NSObject, MTKViewDelegate {
         }
         controls.camera.advance(dt: dt)
 
+        applyWorldActions()
         applyBrush()
 
         // Pause and single-step. Holding a stroke down while paused still
@@ -308,6 +367,35 @@ private final class Renderer: NSObject, MTKViewDelegate {
         if doCount || controls.hudDirty { refreshHUD(force: doCount) }
     }
 
+    /// Same slot as the brush: the GPU is idle on the grid.
+    private func applyWorldActions() {
+        guard !controls.worldActions.isEmpty else { return }
+        for action in controls.worldActions {
+            switch action {
+            case .load(let kind):
+                history.record(sim.snapshot())
+                sim.load(kind)
+            case .restart:
+                history.record(sim.snapshot())
+                sim.load(sim.scene)
+            case .undo:
+                if let s = history.undo(now: sim.snapshot()) { sim.restore(s) }
+            case .redo:
+                if let s = history.redo(now: sim.snapshot()) { sim.restore(s) }
+            }
+        }
+        controls.worldActions.removeAll()
+        // A stroke held across the change must not carry on into the new world.
+        controls.strokeErasing = nil
+        controls.strokeLastCell = nil
+        publishHistory()
+    }
+
+    private func publishHistory() {
+        controls.canUndo = history.canUndo
+        controls.canRedo = history.canRedo
+    }
+
     private func applyBrush() {
         guard let erasing = controls.strokeErasing else { return }
         guard let c = controls.cursorCell() else {
@@ -315,6 +403,14 @@ private final class Renderer: NSObject, MTKViewDelegate {
             // does not draw a line across everything in between.
             controls.strokeLastCell = nil
             return
+        }
+        if controls.strokeNeedsSnapshot {
+            // A stroke that has not touched the world yet has nothing to undo.
+            let r = Double(controls.brush.radius), n = Double(grid.size)
+            guard c.x >= -r, c.y >= -r, c.x < n + r, c.y < n + r else { return }
+            history.record(sim.snapshot())
+            controls.strokeNeedsSnapshot = false
+            publishHistory()
         }
         let world = grid.world()
         controls.brush.stroke(into: world, from: controls.strokeLastCell,
@@ -385,24 +481,28 @@ private final class Renderer: NSObject, MTKViewDelegate {
             accWall = 0; accSteps = 0; accGPU = 0; accGPUSteps = 0
         }
 
-        let z = controls.camera.zoom
-        var parts: [String] = [
-            "\(grid.size)x\(grid.size)",
-            "\(Renderer.grouped(Int(liveCount))) live",
-            opts.scheme.name,
-            String(format: "%.2f ms/step", shownMsPerStep),
-            String(format: "%.0f steps/s", shownStepsPerSec),
-            String(format: "zoom %.2f px/cell", z),
-            "brush r\(controls.brush.radius)",
-        ]
+        // Main screen: only world state the player caused.
+        var status: [String] = []
+        if controls.paused { status.append("PAUSED") }
         if controls.viewMode != 0 {
-            parts.append("view: " + Controls.viewModeNames[controls.viewMode])
+            status.append("view: " + Controls.viewModeNames[controls.viewMode])
         }
-        if controls.paused { parts.append("PAUSED") }
         if opts.scheme != .proposeCommit {
-            parts.append("scheme has no physics -- run with --scheme propose-commit")
+            status.append("scheme has no physics -- run with --scheme propose-commit")
         }
-        hud.setReadout(parts.joined(separator: "   ·   "))
+        hud.setStatus(status.joined(separator: "   ·   "))
+
+        // Settings panel: the dev numbers.
+        hud.setSettingsVisible(controls.settingsOpen)
+        hud.setStats([
+            ("resolution", "\(grid.size)x\(grid.size)"),
+            ("live",       Renderer.grouped(Int(liveCount))),
+            ("scheme",     opts.scheme.name),
+            ("ms/step",    String(format: "%.2f", shownMsPerStep)),
+            ("steps/s",    String(format: "%.0f", shownStepsPerSec)),
+            ("zoom",       String(format: "%.2f px/cell", controls.camera.zoom)),
+            ("brush",      "r\(controls.brush.radius)"),
+        ])
     }
 
     private static func grouped(_ n: Int) -> String {

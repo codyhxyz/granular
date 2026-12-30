@@ -83,6 +83,15 @@ build-tool plugin that shells out to `xcrun metal`, linked into one
 error fails `swift build` with exit status 1, with normal file:line
 diagnostics.
 
+## Install as an app
+
+```sh
+Tools/app/install.sh        # builds release, installs /Applications/granular.app
+```
+
+Then open "granular" from Spotlight. The app is a copy: re-run the script to
+pick up code changes.
+
 ## Run
 
 ```sh
@@ -110,11 +119,13 @@ Window mode only:
 | Scroll or pinch | Zoom, centered on the cursor |
 | Shift + scroll | Adjust brush radius |
 | `[` / `]` | Shrink / grow brush radius |
-| `0`–`9` | Select material by id |
+| Click a material, or `0`–`9` | Select material |
 | `-` / `=` | Cycle to the previous / next material |
 | `v` | Cycle view mode: material → pressure → velocity → heat |
 | Space | Pause / resume |
 | `.` | Single-step (pauses first) |
+| ⌘Z / ⇧⌘Z | Undo / redo: rewinds the whole world to before the last stroke or world change |
+| ⌘N / ⌘R | Empty world / restart this world (more in the New World menu) |
 
 ## Scenes
 
@@ -122,6 +133,7 @@ Window mode only:
 
 | Scene | What it is / tests |
 |---|---|
+| `empty` | Nothing but the border |
 | `default` | Stone/sand/water, no reaction can fire — the scene the mass-conservation claim is made on |
 | `mixed` | `default` plus lava/oil/fire/plant pockets |
 | `soup` | 92% occupancy, nine materials, every reaction row under pressure — the benchmark worst case |

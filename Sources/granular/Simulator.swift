@@ -33,12 +33,15 @@ final class Simulator {
     /// Monotonic sub-step counter. Reaches the kernels as u.stepLo / u.stepHi,
     /// with u.phase = step & 3 precomputed for Margolus.
     private(set) var step: UInt64 = 0
+    /// The scene this world started from, so it can be restarted.
+    private(set) var scene: SceneKind
 
     init(ctx: GPUContext, grid: Grid, opts: Options,
          threadgroupOverride: (w: Int, h: Int)? = nil) throws {
         self.ctx = ctx
         self.grid = grid
         self.scheme = opts.scheme
+        self.scene = opts.scene
         self.seed = opts.seed
         self.chainDepth = opts.chainDepth
         // 0 means "the world", which is the only value that can never be the
@@ -143,6 +146,24 @@ final class Simulator {
             step &+= 1
         }
         return sampleIndex
+    }
+
+    // --- replacing the world. GPU must be idle on the grid. ---------------
+
+    func snapshot() -> WorldSnapshot { WorldSnapshot(grid: grid, step: step, scene: scene) }
+
+    func restore(_ s: WorldSnapshot) {
+        s.restore(into: grid)
+        step = s.step
+        scene = s.scene
+    }
+
+    /// Exactly the state a fresh launch with `--scene kind` starts from.
+    func load(_ kind: SceneKind) {
+        Scene.generate(into: grid, seed: seed, kind: kind)
+        grid.clearField()
+        step = 0
+        scene = kind
     }
 
     /// Encode, commit, and block. Used for warmup and for --verify.

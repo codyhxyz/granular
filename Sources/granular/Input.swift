@@ -33,6 +33,17 @@ final class Controls {
     /// Where the current stroke last stamped, in interior cell coordinates.
     var strokeLastCell: (x: Double, y: Double)? = nil
 
+    /// Set when a stroke begins; the first stamp that lands takes the undo
+    /// snapshot and clears it.
+    var strokeNeedsSnapshot = false
+
+    /// Whole-world edits asked for by the menu, applied by the next frame.
+    enum WorldAction { case load(SceneKind), restart, undo, redo }
+    var worldActions: [WorldAction] = []
+    /// Mirrors of the renderer's history, for menu validation.
+    var canUndo = false
+    var canRedo = false
+
     var panning = false
 
     /// Accumulator so a trackpad's fractional scroll deltas still produce
@@ -48,6 +59,11 @@ final class Controls {
     var viewMode: Int = 0
     static let viewModeCount = 4
     static let viewModeNames = ["material", "pressure", "velocity", "heat"]
+
+    /// Whether the settings panel (dev stats + controls reference) is open.
+    /// The main screen carries only the material list and world state; the
+    /// numbers and the key map live behind `,`.
+    var settingsOpen = false
 
     /// Set whenever something the HUD displays changed.
     var hudDirty = true
@@ -184,6 +200,7 @@ final class GranularMTKView: MTKView {
         controls.panning = false
         controls.strokeErasing = erasing
         controls.strokeLastCell = nil        // first stamp is a point, not a segment
+        controls.strokeNeedsSnapshot = true
     }
 
     private func endStroke() {
@@ -238,6 +255,18 @@ final class GranularMTKView: MTKView {
         controls.hudDirty = true
     }
 
+    // --- menu commands ----------------------------------------------------
+    //
+    //  Nil-targeted menu items reach here through the responder chain. They only
+    //  queue; the frame applies them, like every other input.
+
+    @objc func undoWorld(_ sender: Any?)    { controls.worldActions.append(.undo) }
+    @objc func redoWorld(_ sender: Any?)    { controls.worldActions.append(.redo) }
+    @objc func restartWorld(_ sender: Any?) { controls.worldActions.append(.restart) }
+    @objc func newWorld(_ sender: NSMenuItem) {
+        controls.worldActions.append(.load(sender.representedObject as! SceneKind))
+    }
+
     // --- keyboard ---------------------------------------------------------
     //
     //  Deliberately NOT calling super on a handled key: NSResponder's default
@@ -267,6 +296,11 @@ final class GranularMTKView: MTKView {
         case " ":
             controls.paused.toggle()
             controls.hudDirty = true
+        case ",":
+            controls.settingsOpen.toggle()
+            controls.hudDirty = true
+        case "\u{1b}":
+            if controls.settingsOpen { controls.settingsOpen = false; controls.hudDirty = true }
         case ".":
             controls.singleStepPending = true
             if !controls.paused { controls.paused = true; controls.hudDirty = true }
@@ -276,9 +310,26 @@ final class GranularMTKView: MTKView {
     }
 }
 
+extension GranularMTKView: NSMenuItemValidation {
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(undoWorld(_:)): return controls.canUndo
+        case #selector(redoWorld(_:)): return controls.canRedo
+        default: return true
+        }
+    }
+}
+
 // ===========================================================================
-//  HUDView -- the whole UI. One row per material, one readout, one hint.
+//  HUDView -- the whole UI. Material list, a status pill, a settings panel.
 // ===========================================================================
+//
+//  The main screen shows only what the person playing needs: which material is
+//  in hand, and world state they caused (paused, a non-default view mode).
+//  Dev numbers (resolution, live count, timings, zoom, brush radius) and the
+//  key map live in the SETTINGS panel, toggled with `,` (or ⌘,), closed with
+//  Esc. A faint "`,` settings" tag is the one breadcrumb to it -- CRITERION 12
+//  (usable with no documentation) still holds, one keystroke deep.
 //
 //  Text is AppKit labels layered over the Metal view, not a glyph atlas in the
 //  shader. That is the smaller and more honest implementation: it is a dozen
@@ -294,19 +345,46 @@ final class GranularMTKView: MTKView {
 final class HUDView: NSView {
 
     private let panel = NSView()
-    private let footer = NSView()
+    private let statusPill = NSView()
+    private let settings = NSView()
     private var rowViews: [NSView] = []
     private var rowLabels: [NSTextField] = []
     private var rowSwatches: [NSView] = []
-    private let readout = HUDView.label(size: 11, weight: .semibold)
-    private let hint = HUDView.label(size: 10, weight: .regular)
+    private let status = HUDView.label(size: 11, weight: .semibold)
+    private let settingsTag = HUDView.label(size: 10, weight: .regular)
+    private let settingsTitle = HUDView.label(size: 13, weight: .bold)
+    private let statsHeader = HUDView.label(size: 10, weight: .semibold)
+    private let stats = HUDView.label(size: 11, weight: .regular)
+    private let controlsHeader = HUDView.label(size: 10, weight: .semibold)
+    private let controlsText = HUDView.label(size: 11, weight: .regular)
 
     private let names: [String]
     private var active: Int = -1
 
-    /// Mouse events belong to the Metal view underneath, always. The HUD is
-    /// information, not a control surface -- there is nothing here to click.
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    /// Called with a material id when its row is clicked.
+    var onPick: ((Int) -> Void)?
+
+    /// The material list is the one thing here to click. Everywhere else, mouse
+    /// events belong to the Metal view underneath.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        panel.frame.contains(convert(point, from: superview)) ? self : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if let id = material(at: convert(event.locationInWindow, from: nil)) { onPick?(id) }
+    }
+
+    /// The material whose row is at `point` (this view's coordinates), if any.
+    func material(at point: NSPoint) -> Int? {
+        let p = panel.convert(point, from: self)
+        return rowViews.firstIndex { $0.frame.contains(p) }
+    }
+
+    /// NSView forwards unhandled clicks to its superview, which would erase the
+    /// world hidden behind the list.
+    override func rightMouseDown(with event: NSEvent) {}
+
+    override func resetCursorRects() { addCursorRect(panel.frame, cursor: .pointingHand) }
 
     private static func label(size: CGFloat, weight: NSFont.Weight) -> NSTextField {
         let t = NSTextField(labelWithString: "")
@@ -318,21 +396,39 @@ final class HUDView: NSView {
         return t
     }
 
+    private static let controlLines: [(String, String)] = [
+        ("drag",                "paint"),
+        ("right-drag / ⌃drag",  "erase"),
+        ("⌥drag / middle-drag", "pan"),
+        ("scroll / pinch",      "zoom"),
+        ("⇧scroll or [ ]",      "brush size"),
+        ("click, 0-9 or - =",   "material"),
+        ("v",                   "view mode"),
+        ("space",               "pause"),
+        (".",                   "single step"),
+        (", / esc",             "settings"),
+        ("⌘Z / ⇧⌘Z",            "undo / redo"),
+        ("⌘N / ⌘R",             "empty world / restart"),
+    ]
+
     init(frame: NSRect, palette: [(r: UInt8, g: UInt8, b: UInt8)], names: [String]) {
         self.names = names
         super.init(frame: frame)
         wantsLayer = true
         autoresizingMask = [.width, .height]
 
-        func panelStyle(_ v: NSView) {
+        func panelStyle(_ v: NSView, alpha: CGFloat = 0.55, radius: CGFloat = 6) {
             v.wantsLayer = true
-            v.layer?.backgroundColor = NSColor(white: 0.0, alpha: 0.55).cgColor
-            v.layer?.cornerRadius = 6
+            v.layer?.backgroundColor = NSColor(white: 0.0, alpha: alpha).cgColor
+            v.layer?.cornerRadius = radius
         }
         panelStyle(panel)
-        panelStyle(footer)
+        panelStyle(statusPill)
+        panelStyle(settings, alpha: 0.82, radius: 10)
         addSubview(panel)
-        addSubview(footer)
+        addSubview(statusPill)
+        addSubview(settingsTag)
+        addSubview(settings)
 
         for i in 0..<names.count {
             let row = NSView()
@@ -353,7 +449,8 @@ final class HUDView: NSView {
             let lab = HUDView.label(size: 11, weight: .medium)
             // The gap is where the swatch sits. One monospaced label with a
             // hole in it beats two labels that have to be kept aligned.
-            lab.stringValue = "\(i)      \(names[i])"
+            // Only ids 0-9 have a key, so only they show one.
+            lab.stringValue = "\(i < 10 ? String(i) : " ")      \(names[i])"
 
             row.addSubview(sw)
             row.addSubview(lab)
@@ -363,15 +460,30 @@ final class HUDView: NSView {
             rowLabels.append(lab)
         }
 
-        footer.addSubview(readout)
-        footer.addSubview(hint)
-        hint.textColor = NSColor(white: 0.66, alpha: 1.0)
-        // CRITERION 12: the build has to be usable with no documentation. This
-        // one line is the documentation. It is the only text in the interface
-        // that is not a fact about the world.
-        hint.lineBreakMode = .byTruncatingTail
-        hint.stringValue = "drag paint · right-drag erase · ⌥drag pan · scroll zoom · "
-                         + "⇧scroll or [ ] brush · 0-9 or - = material · space pause · . step"
+        statusPill.addSubview(status)
+        statusPill.isHidden = true
+
+        settingsTag.textColor = NSColor(white: 0.85, alpha: 0.45)
+        settingsTag.stringValue = ", settings"
+        settingsTag.alignment = .right
+
+        let dim = NSColor(white: 0.60, alpha: 1.0)
+        settingsTitle.stringValue = "Settings"
+        statsHeader.stringValue = "STATS"
+        statsHeader.textColor = dim
+        controlsHeader.stringValue = "CONTROLS"
+        controlsHeader.textColor = dim
+        stats.maximumNumberOfLines = 0
+        controlsText.maximumNumberOfLines = 0
+        let keyW = HUDView.controlLines.map { $0.0.count }.max() ?? 0
+        controlsText.stringValue = HUDView.controlLines.map {
+            $0.0.padding(toLength: keyW + 3, withPad: " ", startingAt: 0) + $0.1
+        }.joined(separator: "\n")
+        for v in [settingsTitle, statsHeader, stats, controlsHeader, controlsText] {
+            settings.addSubview(v)
+        }
+        settings.isHidden = true
+
         setActive(2)
     }
 
@@ -389,8 +501,28 @@ final class HUDView: NSView {
         }
     }
 
-    func setReadout(_ s: String) {
-        if readout.stringValue != s { readout.stringValue = s }
+    /// World state the player caused (paused, view mode). Empty hides the pill.
+    func setStatus(_ s: String) {
+        guard status.stringValue != s else { return }
+        status.stringValue = s
+        statusPill.isHidden = s.isEmpty
+        needsLayout = true
+    }
+
+    /// Dev numbers, one "key  value" pair per line, shown only in settings.
+    func setStats(_ lines: [(String, String)]) {
+        let keyW = lines.map { $0.0.count }.max() ?? 0
+        let s = lines.map {
+            $0.0.padding(toLength: keyW + 3, withPad: " ", startingAt: 0) + $0.1
+        }.joined(separator: "\n")
+        if stats.stringValue != s { stats.stringValue = s; needsLayout = true }
+    }
+
+    func setSettingsVisible(_ on: Bool) {
+        guard settings.isHidden == on else { return }
+        settings.isHidden = !on
+        settingsTag.isHidden = on
+        needsLayout = true
     }
 
     private let rowH: CGFloat = 17
@@ -402,6 +534,7 @@ final class HUDView: NSView {
         let panelH = CGFloat(rowViews.count) * rowH + pad * 2
         panel.frame = NSRect(x: 14, y: bounds.height - 14 - panelH,
                              width: panelW, height: panelH)
+        window?.invalidateCursorRects(for: self)
 
         // Rows run top-down inside a bottom-up coordinate system.
         for (i, row) in rowViews.enumerated() {
@@ -411,9 +544,32 @@ final class HUDView: NSView {
             rowLabels[i].frame = NSRect(x: 6, y: 0, width: panelW - 14, height: rowH)
         }
 
-        let footerH: CGFloat = 44
-        footer.frame = NSRect(x: 14, y: 14, width: max(320, bounds.width - 28), height: footerH)
-        readout.frame = NSRect(x: 10, y: footerH - 24, width: footer.frame.width - 20, height: 16)
-        hint.frame = NSRect(x: 10, y: 8, width: footer.frame.width - 20, height: 14)
+        let sw = ceil(status.intrinsicContentSize.width)
+        statusPill.frame = NSRect(x: 14, y: 14, width: sw + 20, height: 26)
+        status.frame = NSRect(x: 10, y: 5, width: sw, height: 16)
+
+        settingsTag.frame = NSRect(x: bounds.width - 14 - 120, y: 12, width: 120, height: 14)
+
+        // Settings: centred card, stats above controls, sized to content.
+        let inset: CGFloat = 18, gap: CGFloat = 14, hdrH: CGFloat = 14
+        let titleH: CGFloat = 18
+        let statsSize = stats.intrinsicContentSize
+        let ctrlSize = controlsText.intrinsicContentSize
+        let contentW = max(240, ceil(max(statsSize.width, ctrlSize.width)))
+        let w = contentW + inset * 2
+        let h = inset + titleH + gap + hdrH + 4 + ceil(statsSize.height) + gap
+              + hdrH + 4 + ceil(ctrlSize.height) + inset
+        settings.frame = NSRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2,
+                                width: w, height: h)
+        var y = h - inset - titleH
+        settingsTitle.frame = NSRect(x: inset, y: y, width: contentW, height: titleH)
+        y -= gap + hdrH
+        statsHeader.frame = NSRect(x: inset, y: y, width: contentW, height: hdrH)
+        y -= 4 + ceil(statsSize.height)
+        stats.frame = NSRect(x: inset, y: y, width: contentW, height: ceil(statsSize.height))
+        y -= gap + hdrH
+        controlsHeader.frame = NSRect(x: inset, y: y, width: contentW, height: hdrH)
+        y -= 4 + ceil(ctrlSize.height)
+        controlsText.frame = NSRect(x: inset, y: y, width: contentW, height: ceil(ctrlSize.height))
     }
 }

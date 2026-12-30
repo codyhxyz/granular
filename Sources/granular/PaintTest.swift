@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Metal
 import GranularShaderTypes
 
@@ -244,6 +244,68 @@ enum PaintTest {
                             ok: paintConserved,
                             detail: paintConserved ? "total constant over 60 steps"
                                                    : "conservation broke in the painted world"))
+
+        // -- 6. undo, redo, and a new world -----------------------------------
+        // sim2 is mid-fire: moving matter, live pressure, hot cells. Rewinding
+        // must be complete, so the test is not "do the cells match" but "does
+        // the FUTURE match" -- any state the snapshot missed diverges it. Odd
+        // step counts leave the ping-pong pairs on the other half.
+        func future(_ s: Simulator) -> (cells: Data, temps: Data) {
+            s.runBlocking(steps: 41, batch: 1)
+            let snap = s.snapshot()
+            return (snap.cells, snap.temps)
+        }
+        var history = History()
+        history.record(sim2.snapshot())
+        let want = future(sim2)
+        b2.radius = 20
+        b2.stamp(into: w2(), cellX: mid, cellY: mid, erase: false)
+        let painted = sim2.snapshot()
+        sim2.restore(history.undo(now: sim2.snapshot())!)
+        let got = future(sim2)
+        checks.append(Check(name: "undo_replays_identically",
+                            ok: got == want && !history.canUndo,
+                            detail: "cells and temperatures 41 steps after an undo match the original run"))
+        sim2.restore(history.redo(now: sim2.snapshot())!)
+        let redone = sim2.snapshot()
+        checks.append(Check(name: "redo_returns_to_the_painted_world",
+                            ok: redone.cells == painted.cells && redone.temps == painted.temps
+                                && redone.step == painted.step,
+                            detail: "step \(redone.step)"))
+
+        let g3 = try Grid(device: ctx.device, size: opts.size, halo: opts.halo,
+                          thermal: try Thermal(ctx: ctx))
+        Scene.generate(into: g3, seed: opts.seed, kind: .oilfire)
+        let fresh = future(try Simulator(ctx: ctx, grid: g3, opts: opts))
+        sim2.load(.oilfire)
+        checks.append(Check(name: "new_world_matches_a_fresh_launch",
+                            ok: future(sim2) == fresh,
+                            detail: "no pressure, heat or step count leaks from the old world"))
+
+        sim2.load(.empty)
+        let empty = Verify.stats(of: g2)
+        checks.append(Check(name: "empty_world_is_empty",
+                            ok: empty.counts[Int(GR_EMPTY)] == UInt64(opts.size * opts.size)
+                                && empty.haloIntact,
+                            detail: "empty=\(empty.counts[Int(GR_EMPTY)])"))
+
+        // -- 7. the material list is clickable, and only the list -------------
+        // Views only: no window, no app. Points are in top-left terms, the way
+        // the list reads: row 0 is the first name on screen.
+        let names = (0..<Int(GR_MAT_COUNT)).map { Cell.name($0) }
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        let hud = HUDView(frame: host.bounds, palette: [], names: names)
+        host.addSubview(hud)
+        hud.layout()
+        let rowCentres = names.indices.map { NSPoint(x: 80, y: 700 - 14 - 8 - 17 * (Double($0) + 0.5)) }
+        checks.append(Check(name: "every_material_row_picks_its_own_id",
+                            ok: rowCentres.map { hud.material(at: $0) } == names.indices.map { $0 }
+                                && rowCentres.allSatisfy { hud.hitTest($0) === hud },
+                            detail: "\(names.count) rows"))
+        checks.append(Check(name: "clicks_off_the_list_reach_the_world",
+                            ok: [NSPoint(x: 450, y: 350), NSPoint(x: 80, y: 100), NSPoint(x: 200, y: 600)]
+                                .allSatisfy { hud.hitTest($0) == nil },
+                            detail: "centre, below the list, beside the list"))
 
         // -- report -----------------------------------------------------------
         var failures = 0

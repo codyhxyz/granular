@@ -167,7 +167,10 @@ func makeWorld(size: Int, halo: Int) -> (World, UnsafeMutablePointer<UInt32>, In
     let count = stride * (size + 2 * halo)
     let p = UnsafeMutablePointer<UInt32>.allocate(capacity: count)
     p.initialize(repeating: 0xDEADBEEF, count: count)
-    return (World(cells: p, stride: stride, halo: halo, size: size), p, count)
+    let t = UnsafeMutablePointer<UInt16>.allocate(capacity: count)
+    t.initialize(repeating: 0, count: count)
+    return (World(cells: p, stride: stride, halo: halo, size: size,
+                  temps: t, authorTemp: { _ in 1 }), p, count)
 }
 
 do {
