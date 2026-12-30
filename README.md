@@ -1,17 +1,18 @@
 <p align="center">
-  <img src="docs/images/hero-tank-collapse.gif" alt="Dam-break collapsing into a level pool" width="480">
+  <img src="docs/images/icon.png" alt="" width="128">
 </p>
 
 # granular
 
-GPU-native falling sand — Metal compute, Apple Silicon, unified memory.
+A falling sand game for the Mac. Pour it, flood it, set it on fire. The whole world runs on the graphics chip.
 
-**See it move: [tpt-granular.codyh.xyz](https://tpt-granular.codyh.xyz)** (the page lives in `site/`; `site/deploy.sh` puts pushed `main` online)
+**[Download for Mac](https://github.com/codyhxyz/granular/releases/latest/download/granular.dmg)** (free; needs Apple silicon and macOS 15 or later)
 
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Apple%20Silicon-blue)](#build)
-[![Swift](https://img.shields.io/badge/Swift-6-orange?logo=swift&logoColor=white)](#build)
-[![Metal](https://img.shields.io/badge/GPU-Metal-black?logo=apple&logoColor=white)](#architecture)
-[![License](https://img.shields.io/badge/license-unset-lightgrey)](#licence)
+<p align="center">
+  <img src="docs/images/hero-tank-collapse.gif" alt="Dam-break collapsing into a level pool" width="480">
+</p>
+
+More clips: [tpt-granular.codyh.xyz](https://tpt-granular.codyh.xyz). The page lives in `site/`, and `site/deploy.sh` puts pushed `main` online.
 
 ## What this is
 
@@ -43,8 +44,8 @@ GPU-native falling sand — Metal compute, Apple Silicon, unified memory.
 - Propose/commit scheme: exact per-step mass conservation and bit-identical
   determinism across processes, threadgroup shapes, halo sizes and batch
   sizes.
-- 11 materials — empty, stone, sand, water, oil, lava, fire, smoke, steam,
-  plant, ash — on a closed reaction graph (combustion produces ash instead
+- 13 materials — empty, stone, sand, water, oil, lava, fire, smoke, steam,
+  plant, ash, ice, metal — on a closed reaction graph (combustion produces ash instead
   of deleting matter; lava has a melt-back edge; water/fire close a
   condensation loop).
 - Liquids get interior mobility (a dam break slumps into a wedge and levels
@@ -72,7 +73,7 @@ GPU-native falling sand — Metal compute, Apple Silicon, unified memory.
 ## Build
 
 Requires macOS 15+ on Apple Silicon and a Swift 6 toolchain (tested with
-Swift 6.3.3 / Xcode 26.6). Plain SwiftPM — no `.xcodeproj`, no storyboards.
+Swift 6.3.3 / Xcode 26.6). Plain SwiftPM.
 
 ```sh
 swift build                 # debug
@@ -85,14 +86,13 @@ build-tool plugin that shells out to `xcrun metal`, linked into one
 error fails `swift build` with exit status 1, with normal file:line
 diagnostics.
 
-## Install as an app
+The Metal compiler is a separate Xcode download. If the build can't find it:
+`xcodebuild -downloadComponent MetalToolchain`.
 
-```sh
-Tools/app/install.sh        # builds release, installs /Applications/granular.app
-```
-
-Then open "granular" from Spotlight. The app is a copy: re-run the script to
-pick up code changes.
+`Tools/app/install.sh` builds a release copy and installs it as
+`/Applications/granular.app`. The released app is built by Xcode Cloud from
+`granular.xcodeproj`, which `xcodegen` makes from `project.yml`; both builds
+compile the kernels with `Tools/embed-shaders.sh`.
 
 ## Run
 
@@ -250,6 +250,7 @@ current material/reaction set — see `FINDINGS.md`):
 
 ## Licence
 
-- Intentionally unset. A public repository with no LICENSE file defaults to
-  all-rights-reserved, which is deliberate here: it keeps a future
-  Steam-vs-open-source decision open rather than foreclosing it.
+- All rights reserved, with permission to download and play the app for free,
+  read the code, and build it for yourself. See [LICENSE](LICENSE).
+- Not open source, on purpose: it keeps a future Steam-vs-open-source decision
+  open rather than foreclosing it.

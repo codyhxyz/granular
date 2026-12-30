@@ -2,3 +2,5 @@
 .build-*/
 *.metallib
 .DS_Store
+Generated/
+build/

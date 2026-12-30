@@ -1,0 +1,4 @@
+module GranularShaderTypes {
+    header "GranularShaderTypes.h"
+    export *
+}

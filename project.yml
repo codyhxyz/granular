@@ -1,0 +1,46 @@
+# Lets Xcode Cloud build the app, which it can only do through an Xcode project.
+# Regenerate granular.xcodeproj after editing this: `xcodegen`
+name: granular
+options:
+  bundleIdPrefix: xyz.codyh
+  deploymentTarget:
+    macOS: "15.0"
+targets:
+  granular:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/granular
+        excludes: [Kernels]
+      - path: Generated/GRMetallibBlob.swift
+        optional: true
+      - path: Resources/AppIcon.icon
+        type: file
+        buildPhase: resources
+    preBuildScripts:
+      - name: Compile and embed the Metal kernels
+        script: '"$SRCROOT/Tools/embed-shaders.sh" "$SRCROOT" "$DERIVED_FILE_DIR" "$SRCROOT/Generated/GRMetallibBlob.swift"'
+        basedOnDependencyAnalysis: false
+        outputFiles: [$(SRCROOT)/Generated/GRMetallibBlob.swift]
+    settings:
+      PRODUCT_NAME: granular
+      PRODUCT_BUNDLE_IDENTIFIER: xyz.codyh.granular
+      MARKETING_VERSION: "1.0"
+      CURRENT_PROJECT_VERSION: 1
+      SWIFT_VERSION: "5.0"
+      SWIFT_INCLUDE_PATHS: $(SRCROOT)/Sources/GranularShaderTypes/include
+      ARCHS: arm64
+      GENERATE_INFOPLIST_FILE: YES
+      INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.simulation-games
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      DEVELOPMENT_TEAM: DV6HKHC773
+      CODE_SIGN_STYLE: Automatic
+      ENABLE_HARDENED_RUNTIME: YES
+      ENABLE_USER_SCRIPT_SANDBOXING: NO
+schemes:
+  granular:
+    build:
+      targets:
+        granular: all
+    archive:
+      config: Release
